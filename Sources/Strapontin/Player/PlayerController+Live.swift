@@ -232,6 +232,7 @@ extension PlayerController {
     func selectVersion(_ id: String) {
         guard index < queue.count, let o = sourceOptions.first(where: { $0.id == id }), let t = currentTitle else { return }
         let position = model.position
+        Sources.remember(o, key: t, among: sourceOptions)   // retenu pour ce titre (une série : tous ses épisodes)
         var item: PlayItem
         switch o.kind {
         case .file(let p):

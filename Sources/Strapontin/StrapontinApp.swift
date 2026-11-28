@@ -57,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             IPTVStore.shared.start()
             LibraryStore.shared.start()
             DownloadsModel.shared.start()
+            MyPrefs.shared.migrateIfNeeded()
             TrackerModel.shared.start()
         }
         // « Strapontin --play a.mkv [b.mkv…] » : ouvre directement la lecture (enchaînée si plusieurs fichiers)

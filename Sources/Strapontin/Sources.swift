@@ -43,7 +43,42 @@ enum Sources {
                 }
             }
         }
-        return dedupe(out)
+        return arrange(dedupe(out), key: k)
+    }
+
+    /// Fichier d'abord (s'il est téléchargé), sauf si on a choisi le streaming pour ce titre ; les versions en
+    /// streaming dans l'ordre de Mes préférences (langue, puis qualité), celle choisie pour ce titre en tête.
+    static func arrange(_ list: [SourceOption], key k: TitleKey) -> [SourceOption] {
+        let prefs = MyPrefs.shared
+        let c = prefs.choice(k.mediaKey)
+        let files = list.filter(\.isFile)
+        let streams = StreamRank.order(list.filter { !$0.isFile }, name: \.label, label: { versionLabel($0.label) },
+                                       language: prefs.language(k.mediaKey), quality: prefs.quality(k.mediaKey),
+                                       pinned: c?.streamVersion)
+        return c?.source == .stream ? streams + files : files + streams
+    }
+
+    /// « Full HD · VOSTFR » : ce qui distingue une version en streaming (sans le numéro ajouté aux doublons).
+    static func versionLabel(_ label: String) -> String {
+        var l = label.replacingOccurrences(of: "Streaming", with: "").trimmingCharacters(in: .whitespaces)
+        if l.hasPrefix("·") { l = String(l.dropFirst()).trimmingCharacters(in: .whitespaces) }
+        if let r = l.range(of: #" \(\d+\)$"#, options: .regularExpression) { l.removeSubrange(r) }
+        return l
+    }
+
+    /// Un choix fait à la main (menu « Lire depuis », colonne Source du lecteur) est retenu pour le titre.
+    static func remember(_ o: SourceOption, key k: TitleKey, among list: [SourceOption]) {
+        guard list.count > 1 else { return }
+        let hasFile = list.contains(where: \.isFile)
+        MyPrefs.shared.update(k.mediaKey) { c in
+            if o.isFile {
+                c.source = nil; c.streamVersion = nil
+            } else {
+                // le streaming quand un fichier existe : on le retient ; sinon seule la version compte
+                c.source = hasFile ? .stream : c.source
+                c.streamVersion = versionLabel(o.label).isEmpty ? nil : versionLabel(o.label)
+            }
+        }
     }
 
     /// Toutes les sources, en chargeant au besoin les épisodes de chaque version de la série.
@@ -102,10 +137,12 @@ struct PlaySourceButton: View {
     /// Petit bouton (liste d'épisodes) plutôt que la grande pastille des fiches.
     var compact = false
     @ObservedObject private var store = IPTVStore.shared
+    @ObservedObject private var prefs = MyPrefs.shared
     @State private var options: [SourceOption] = []
 
     var body: some View {
-        let list = options.isEmpty ? Sources.now(key, titles: titles.isEmpty ? [title] : titles, year: year) : options
+        let list = options.isEmpty ? Sources.now(key, titles: titles.isEmpty ? [title] : titles, year: year)
+            : Sources.arrange(options, key: key)   // un choix fait entre-temps pour ce titre
         if let best = list.first {
             let p = Watch.point(key)
             let verb = p?.inProgress == true ? "Reprendre" : (p?.watched == true ? "Revoir" : "Lire")
@@ -123,7 +160,10 @@ struct PlaySourceButton: View {
                     Menu {
                         Section("Lire depuis") {
                             ForEach(list) { o in
-                                Button { Sources.play(o, key: key, title: title) } label: { Label(o.label, systemImage: o.icon) }
+                                Button {
+                                    Sources.remember(o, key: key, among: list)
+                                    Sources.play(o, key: key, title: title)
+                                } label: { Label(o.label, systemImage: o.icon) }
                             }
                         }
                     } label: {

@@ -397,6 +397,11 @@ final class PlayerController: NSObject, NSWindowDelegate {
             player.set("sid", "auto")
         }
         prepareStream(item)
+        // langues audio et sous-titres : celles choisies pour ce titre, sinon Mes préférences
+        let codes = MyPrefs.shared.trackCodes(currentTitle?.mediaKey)
+        player.set("alang", codes.audio)
+        player.set("slang", codes.subs)
+        player.set("subs-with-matching-audio", codes.matching)
         player.load(item.path, start: item.start)
         // un titre commencé reprend où on l'avait laissé ; on le dit, avec de quoi revenir au début
         if item.live == nil, item.start > 30 {
@@ -451,9 +456,14 @@ final class PlayerController: NSObject, NSWindowDelegate {
             if let s = f.season, let e = f.episode, files[EpisodeKey(s, e)] == nil { files[EpisodeKey(s, e)] = f.path }
         }
         var streams: [EpisodeKey: String] = [:]
-        if let r = SeriesStreams.of(id).ref {
+        // la version retenue pour la série (ou la meilleure selon Mes préférences), si ses épisodes sont connus
+        let s = SeriesStreams.of(id)
+        let preferred = s.refs.ordered(key: mk).first { IPTVStore.shared.episodes[$0.id] != nil } ?? s.ref
+        if let r = preferred {
             for e in IPTVStore.shared.episodes[r.id] ?? [] { streams[EpisodeKey(e.season, e.episode)] = e.url }
         }
+        // « le streaming d'abord » choisi pour cette série : un épisode en streaming passe avant son fichier
+        if MyPrefs.shared.choice(mk)?.source == .stream { files = files.filter { streams[$0.key] == nil } }
         return CrossSource.sources(files: files, streams: streams)
     }
 
@@ -537,7 +547,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
 
     private func fileLoaded() {
         let path = index < queue.count ? queue[index].path : ""
-        let seriesKey = currentFile.flatMap { Self.seriesId($0) != nil ? $0.mediaKey : nil }
+        let seriesKey = currentTitle?.mediaKey
         player.tracks { [weak self] tracks in
             guard let self, !self.closing else { return }
             if let wanted = self.carriedTracks {
@@ -979,9 +989,10 @@ extension PlayerController: PlayerActions {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.refreshTracks(); self.rememberTracks() }
     }
 
-    /// Le choix de pistes est retenu pour la série : il revient au prochain épisode, même un autre jour.
+    /// Le choix de pistes est retenu pour le titre (une série : tous ses épisodes), quelle que soit la source ;
+    /// il revient à la prochaine lecture, même un autre jour.
     private func rememberTracks() {
-        guard let f = currentFile, Self.seriesId(f) != nil, let key = f.mediaKey else { return }
+        guard let key = currentTitle?.mediaKey else { return }
         player.tracks { tracks in
             guard tracks.contains(where: { $0.type == "audio" }) else { return }
             func selected(_ type: String) -> TrackTraits? { tracks.first { $0.type == type && $0.selected }?.traits }
@@ -1157,8 +1168,13 @@ extension PlayerController {
     }
 }
 
-/// Pistes retenues par série (préférences de l'app).
+/// Pistes retenues par titre (« tv:ID » pour toute une série, « movie:ID »), choisies dans le lecteur.
 enum SeriesTracks {
+    static func clear(_ mediaKey: String) {
+        var all = (UserDefaults.standard.data(forKey: key)).flatMap { try? JSONDecoder().decode([String: RememberedTracks].self, from: $0) } ?? [:]
+        guard all.removeValue(forKey: mediaKey) != nil else { return }
+        if let data = try? JSONEncoder().encode(all) { UserDefaults.standard.set(data, forKey: key) }
+    }
     private static let key = "seriesTracks"
     static func get(_ mediaKey: String) -> RememberedTracks? {
         guard let data = UserDefaults.standard.data(forKey: key),

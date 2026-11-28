@@ -116,3 +116,19 @@ public enum FeedDraw {
         return HomeRows.shuffleNear(fresh, jitter: jitter, rng: &rng) + HomeRows.shuffleNear(old, jitter: jitter, rng: &rng)
     }
 }
+
+/// « Titres similaires » d'une fiche : recommandations d'abord, puis titres similaires bien notés ; sans doublon,
+/// sans le titre lui-même ni ce qu'on a refusé.
+public enum SimilarTitles {
+    public static func merge(recommendations: [TMDbPick], similar: [TMDbPick], selfKey: String, refused: Set<String>,
+                             limit: Int = 24) -> [TMDbPick] {
+        var seen: Set<String> = [selfKey]
+        var out: [TMDbPick] = []
+        let goodSimilar = similar.filter { $0.voteCount >= 50 && $0.vote >= 6 }
+        for p in recommendations + goodSimilar where !refused.contains(p.id) && p.posterPath != nil {
+            if seen.insert(p.id).inserted { out.append(p) }
+            if out.count == limit { break }
+        }
+        return out
+    }
+}

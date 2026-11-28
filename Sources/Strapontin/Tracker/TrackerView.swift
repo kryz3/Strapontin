@@ -228,10 +228,7 @@ struct TrackerSettings: View {
                 Stepper("Vérifier toutes les \(model.checkMinutes) min", value: $model.checkMinutes, in: 5...240, step: 5)
             }
             Section("Versions préférées") {
-                Picker("Langue", selection: Binding(get: { model.prefs.languages.first ?? .multi },
-                                                    set: { l in model.prefs.languages = [l] + ReleaseLanguage.allCases.filter { $0 != l && $0 != .vo } })) {
-                    ForEach(ReleaseLanguage.allCases.filter { $0 != .vo }, id: \.self) { Text($0.rawValue).tag($0) }
-                }
+                LabeledContent("Langue et qualité", value: "Réglages › Préférences")
                 Stepper("Seeders minimum : \(model.prefs.minSeeders)", value: $model.prefs.minSeeders, in: 0...50)
             }
         }

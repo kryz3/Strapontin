@@ -82,6 +82,11 @@ extension TMDbClient {
         .map(\.0)
     }
 
+    /// Titres similaires (mots-clés et genres proches) : complète les recommandations.
+    public func similar(_ kind: MediaKind, id: Int) async throws -> [TMDbPick] {
+        Self.picks(try await get("/\(kind.rawValue)/\(id)/similar"), kind: kind, because: nil)
+    }
+
     /// Démarrage à froid : les mieux notés.
     public func topRated(_ kind: MediaKind) async throws -> [TMDbPick] {
         Self.picks(try await get("/\(kind.rawValue)/top_rated"), kind: kind, because: nil)

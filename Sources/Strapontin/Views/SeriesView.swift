@@ -29,6 +29,7 @@ struct SeriesFicheView: View {
                     if let item { otherFiles(item) }
                     if tracker.configured { packs(m, snap) }
                     if let cast = m.cast, !cast.isEmpty { CastRow(cast: cast) }
+                    SimilarShelf(kind: .tv, tmdbId: m.tmdbId)
                 }
                 .padding(.bottom, 60)
             } else if let e = series.loadFailed {
@@ -95,6 +96,7 @@ struct SeriesFicheView: View {
                         }
                     }
                     .padding(.top, 8)
+                    TitleChoiceSummary(key: m.key, kind: .tv)
                     if let e = tracker.grabErrors[series.key] {
                         Label("Téléchargement impossible : \(e)", systemImage: "exclamationmark.triangle.fill")
                             .font(.system(size: 13)).foregroundStyle(.orange).lineLimit(2)
@@ -152,9 +154,10 @@ struct SeriesFicheView: View {
             Menu {
                 Picker("Qualité des nouveaux épisodes", selection: Binding(get: { tracker.quality(for: m.key) },
                                                                           set: { tracker.setQuality($0, for: m.key) })) {
-                    Text("Comme dans les réglages (\(tracker.prefs.quality.rawValue))").tag(QualityChoice?.none)
+                    Text("Comme mes préférences (\(MyPrefs.shared.mine.quality.rawValue))").tag(QualityChoice?.none)
                     ForEach(QualityChoice.allCases) { Text($0.rawValue).tag(QualityChoice?.some($0)) }
                 }
+                TitleChoiceMenu(key: m.key, kind: .tv)
                 Divider()
                 Button("Ne plus suivre") { tracker.unfollow(m.key) }
             } label: {
@@ -168,6 +171,8 @@ struct SeriesFicheView: View {
             Menu {
                 Button("Suivre les nouveaux épisodes") { tracker.follow(m, backfill: false) }
                 Button("Tout télécharger, puis suivre") { tracker.follow(m, backfill: true) }
+                Divider()
+                TitleChoiceMenu(key: m.key, kind: .tv)
             } label: {
                 Image(systemName: "bell").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
                     .frame(width: 42, height: 42).background(.ultraThinMaterial, in: Circle())

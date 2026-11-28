@@ -32,6 +32,7 @@ struct DetailView: View {
                 DownloadPanel(entryId: item.id, showFinished: false)
                 if item.kind == .tv { episodes(item) } else { versions(item) }
                 if let cast = item.media?.cast, !cast.isEmpty { CastRow(cast: cast) }
+                if let m = item.media { SimilarShelf(kind: m.kind, tmdbId: m.tmdbId) }
                 about(item)
             }
             .padding(.bottom, 60)
@@ -67,6 +68,7 @@ struct DetailView: View {
                             .font(.system(size: 13)).foregroundStyle(.orange)
                     }
                     HStack(spacing: 12) { LibraryItemButtons(item: item) }.padding(.top, 8)
+                    if let m = item.media { TitleChoiceSummary(key: m.key, kind: m.kind) }
                 }
                 .padding(.horizontal, Theme.margin)
                 .padding(.bottom, 40)
@@ -191,6 +193,7 @@ struct LibraryItemButtons: View {
             if let m = item.media { MyListButton(media: m) }
             Menu {
                 if item.resumeTarget != nil { Button("Lire depuis le début") { play(item, resume: false) } }
+                if let m = item.media { TitleChoiceMenu(key: m.key, kind: m.kind) }
                 Button(item.allWatched ? "Marquer comme non vu" : "Marquer comme vu") { store.setWatched(item.files.map(\.path), !item.allWatched) }
                 if let m = item.media, tracker.configured {
                     Divider()

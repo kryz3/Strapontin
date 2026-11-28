@@ -430,3 +430,30 @@ struct GenrePage: View {
 private func res(_ p: [TMDbPick]) -> [TMDbSearchResult] {
     p.map { TMDbSearchResult(kind: $0.kind, tmdbId: $0.tmdbId, title: $0.title, year: $0.year, posterPath: $0.posterPath) }
 }
+
+/// « Titres similaires » en bas d'une fiche : chaque affiche ouvre sa fiche, le retour remonte la chaîne.
+struct SimilarShelf: View {
+    let kind: MediaKind
+    let tmdbId: Int
+    @State private var results: [TMDbSearchResult]?
+
+    var body: some View {
+        Group {
+            if let results {
+                if !results.isEmpty { TMDbShelf(title: "Titres similaires", results: results) }
+            } else if ForYouModel.shared.client() != nil {
+                SkeletonShelf(title: "Titres similaires")
+            }
+        }
+        .task(id: "\(kind.rawValue):\(tmdbId)") {
+            guard let c = ForYouModel.shared.client() else { return }
+            let k = kind, id = tmdbId
+            async let rec = c.recommendations(k, id: id, because: nil)
+            async let sim = c.similar(k, id: id)
+            let refused = Set(ForYouModel.shared.reactions.filter { $0.value.reaction == .dislike }.keys)
+            let merged = SimilarTitles.merge(recommendations: (try? await rec) ?? [], similar: (try? await sim) ?? [],
+                                             selfKey: Media.key(k, id), refused: refused)
+            if !Task.isCancelled { results = res(merged) }
+        }
+    }
+}

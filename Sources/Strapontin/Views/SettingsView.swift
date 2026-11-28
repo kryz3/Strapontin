@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Onglets des réglages : un lien « Brancher un indexeur » ouvre directement le bon.
 enum SettingsTab: String {
-    case library, metadata, playback, downloads, indexer, iptv
+    case preferences, library, metadata, playback, downloads, indexer, iptv
     static let key = "settingsTab"
 }
 
@@ -28,9 +28,11 @@ enum SettingsOpener {
 }
 
 struct SettingsView: View {
-    @AppStorage(SettingsTab.key) private var tab = SettingsTab.library.rawValue
+    @AppStorage(SettingsTab.key) private var tab = SettingsTab.preferences.rawValue
     var body: some View {
         TabView(selection: $tab) {
+            Form { MyPreferencesSection() }.formStyle(.grouped)
+                .tabItem { Label("Préférences", systemImage: "person.crop.circle") }.tag(SettingsTab.preferences.rawValue)
             LibrarySettings().tabItem { Label("Bibliothèque", systemImage: "folder") }.tag(SettingsTab.library.rawValue)
             MetadataSettings().tabItem { Label("Fiches", systemImage: "info.square") }.tag(SettingsTab.metadata.rawValue)
             PlaybackSettings().tabItem { Label("Lecture", systemImage: "play.rectangle") }.tag(SettingsTab.playback.rawValue)
@@ -138,9 +140,9 @@ private struct PlaybackSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                TextField("Langues audio préférées", text: $settings.audioLangs)
-                TextField("Langues de sous-titres", text: $settings.subLangs)
                 DisclosureGroup("Avancé") {
+                    TextField("Codes des langues audio", text: $settings.audioLangs)
+                    TextField("Codes des langues de sous-titres", text: $settings.subLangs)
                     Picker("Décodage", selection: $settings.hwdec) {
                         Text("Matériel si fiable (recommandé)").tag("auto-safe")
                         Text("Matériel (VideoToolbox)").tag("videotoolbox")
@@ -150,7 +152,7 @@ private struct PlaybackSettings: View {
                     Toggle("Audio en passthrough vers l'ampli (TrueHD, DTS-HD…)", isOn: $settings.passthrough)
                 }
             } footer: {
-                Text("Lecture directe par mpv : le fichier est décodé tel quel, sans transcodage ni recompression. Les réglages s'appliquent à la prochaine vidéo ouverte.")
+                Text("La langue de l'audio et des sous-titres se règle dans Préférences ; les codes (fre, eng…) en découlent et restent modifiables ici. Lecture directe par mpv, sans transcodage. Les réglages s'appliquent à la prochaine vidéo ouverte.")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -211,24 +213,17 @@ private struct QbitSettings: View {
     }
 }
 
-/// Qualité des téléchargements : un réglage global simple, que chaque série suivie peut changer depuis sa fiche.
+/// Téléchargements : la langue, la qualité et les tailles sont dans Préférences ; ici le détail.
 struct QualitySection: View {
     @ObservedObject private var tracker = TrackerModel.shared
 
     var body: some View {
         Section {
-            Picker("Qualité préférée", selection: $tracker.prefs.quality) {
-                ForEach(QualityChoice.allCases) { Text($0.rawValue).tag($0) }
-            }
             Toggle("Garder la qualité et la source des épisodes déjà téléchargés", isOn: $tracker.prefs.matchExisting)
-            Picker("Taille maximale d'un épisode", selection: $tracker.prefs.maxEpisodeGB) {
-                Text("Sans limite").tag(0.0)
-                ForEach([1.0, 2.0, 4.0, 8.0], id: \.self) { Text("\(Int($0)) Go").tag($0) }
-            }
         } header: {
-            Text("Qualité")
+            Text("Versions")
         } footer: {
-            Text("Pour les téléchargements et le suivi automatique. Une série déjà commencée continue dans la même qualité (1080p WEB, 4K BluRay…) ; chaque série suivie peut avoir sa propre qualité, depuis la cloche de sa fiche. « 4K si disponible » prend du 1080p quand il n'y a pas de 4K.")
+            Text("Langue, qualité et tailles maximales : Réglages › Préférences. Chaque film ou série peut avoir les siens (menu ⋯ de sa fiche).")
                 .foregroundStyle(.secondary)
         }
     }

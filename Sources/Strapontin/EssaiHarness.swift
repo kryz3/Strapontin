@@ -124,6 +124,26 @@ final class EssaiHarness: ObservableObject {
                 let p = Watch.point(k)
                 print("ESSAI titre \(k.id) pos=\(Int(p?.position ?? -1)) vu=\(p?.watched ?? false) fichiers=\(Watch.files(k).count)"); fflush(stdout)
             }
+        case "sources", "choisir":   // sources:<titre>|<nom> : sources dans l'ordre ; choisir:<titre>|<nom>|<n> : comme le menu « Lire depuis »
+            let p = arg.split(separator: "|").map(String.init)
+            if p.count >= 2, let k = TitleKey(id: p[0]) {
+                Task {
+                    let list = await Sources.all(k, titles: [p[1]], year: nil)
+                    if verb == "choisir", p.count == 3, let i = Int(p[2]), i < list.count { Sources.remember(list[i], key: k, among: list) }
+                    let now = Sources.arrange(list, key: k)
+                    print("ESSAI sources \(k.id)", now.map(\.label).joined(separator: " / ")); fflush(stdout)
+                }
+            }
+        case "choix":   // choix:<clé> : ce qui est retenu pour ce titre
+            print("ESSAI choix \(arg)", MyPrefs.shared.summary(arg, kind: arg.hasPrefix("tv") ? .tv : .movie) ?? "aucun",
+                  "| téléchargement :", MyPrefs.shared.grab(arg).languages.first?.rawValue ?? "?", MyPrefs.shared.grab(arg).quality.rawValue,
+                  "| lecteur :", MyPrefs.shared.trackCodes(arg).audio, "/", MyPrefs.shared.trackCodes(arg).subs, MyPrefs.shared.trackCodes(arg).matching)
+            fflush(stdout)
+        case "choix-langue":   // choix-langue:<clé>|VOSTFR
+            let p = arg.split(separator: "|").map(String.init)
+            if p.count == 2 { MyPrefs.shared.update(p[0]) { $0.language = LanguagePref(rawValue: p[1]) } }
+        case "reinit": MyPrefs.shared.reset(arg)
+        case "pref-langue": if let l = LanguagePref(rawValue: arg) { MyPrefs.shared.mine.language = l }
         case "suivre":   // la rangée « À suivre »
             print("ESSAI suivre", ContinueWatching.entries(kind: nil).map { "\($0.key.id)@\(Int($0.fraction * 100))%" }.joined(separator: " ")); fflush(stdout)
         case "meilleure":   // meilleure:<titre>|<nom> : comme un clic sur une carte « À suivre »

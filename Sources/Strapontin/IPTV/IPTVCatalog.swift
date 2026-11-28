@@ -12,9 +12,20 @@ enum IPTVVOD {
     static func find(_ kind: MediaKind, tmdbId: Int, titles: [String], year: Int?) -> [VODRef] {
         IPTVStore.shared.vodLookup.find(kind: Self.kind(kind), tmdbId: tmdbId, titles: titles.filter { !$0.isEmpty }, year: year)
             .filter { $0.episode == nil || $0.episode == 1 }
-            .sorted { ChannelName.parse($0.name).quality > ChannelName.parse($1.name).quality }
+            .ordered(key: Media.key(kind, tmdbId))
     }
+}
 
+extension Array where Element == VODRef {
+    /// Langue puis qualité de Mes préférences (ou du choix fait pour ce titre), la version retenue en tête.
+    @MainActor func ordered(key: String) -> [VODRef] {
+        let p = MyPrefs.shared
+        return StreamRank.order(self, name: \.name, label: { IPTVVOD.sourceLabel($0.name) }, language: p.language(key),
+                                quality: p.quality(key), pinned: p.choice(key)?.streamVersion)
+    }
+}
+
+extension IPTVVOD {
     /// Ce qui distingue deux versions d'un même titre : qualité et langue (« 4K · MULTI »).
     static func sourceLabel(_ name: String) -> String {
         let up = " " + String(name.uppercased().map { $0.isLetter || $0.isNumber ? $0 : " " }) + " "

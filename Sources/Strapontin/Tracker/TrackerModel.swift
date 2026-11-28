@@ -206,8 +206,9 @@ final class TrackerModel: ObservableObject {
                                    episode: episode, imdbId: media.imdbId, tvdbId: media.tvdbId)
         let f = Follow(media: media)
         // une série suivie peut avoir sa propre qualité ; une série commencée garde celle de ses épisodes
-        let own = follows.first { $0.id == media.key }?.quality
-        let seriesPrefs = prefs.overriding(own)
+        let own = quality(for: media.key)
+        // langue, qualité et tailles : Mes préférences, puis ce qui a été choisi pour ce titre
+        let seriesPrefs = MyPrefs.shared.grab(media.key).overriding(own)
         let style = media.kind == .tv && own == nil ? styles(for: [media.key])[media.key] : nil
         let ranked = items.compactMap { it -> RankedRelease? in
             let info = ReleaseInfo.parse(it.releaseName)
@@ -362,9 +363,14 @@ final class TrackerModel: ObservableObject {
     func isFollowed(_ m: Media) -> Bool { follows.contains { $0.id == m.key } }
 
     /// Qualité propre à une série suivie (nil = celle des réglages).
-    func quality(for key: String) -> QualityChoice? { follows.first { $0.id == key }?.quality }
+    /// La qualité choisie pour ce titre (Mes préférences sinon). Une seule source : le choix du titre.
+    func quality(for key: String) -> QualityChoice? { MyPrefs.shared.choice(key)?.quality ?? follows.first { $0.id == key }?.quality }
     func setQuality(_ q: QualityChoice?, for key: String) {
-        guard let i = follows.firstIndex(where: { $0.id == key }) else { return }
+        MyPrefs.shared.update(key) { $0.quality = q }
+    }
+    /// Recopie la qualité du titre dans son suivi (téléchargement automatique).
+    func syncQuality(_ q: QualityChoice?, for key: String) {
+        guard let i = follows.firstIndex(where: { $0.id == key }), follows[i].quality != q else { return }
         follows[i].quality = q
         saveState()
     }
@@ -385,7 +391,8 @@ final class TrackerModel: ObservableObject {
     func follow(_ m: Media, backfill doBackfill: Bool) {
         guard !isFollowed(m) else { return }
         let lastOwned = LibraryStore.shared.files.filter { $0.mediaKey == m.key }.compactMap(\.season).max()
-        let f = Follow(media: m, fromSeason: doBackfill ? 1 : (lastOwned ?? 1))
+        var f = Follow(media: m, fromSeason: doBackfill ? 1 : (lastOwned ?? 1))
+        f.quality = MyPrefs.shared.choice(m.key)?.quality
         follows.append(f)
         saveState()
         if doBackfill { Task { await backfill(f) } }
@@ -455,8 +462,18 @@ final class TrackerModel: ObservableObject {
                 for e in s.info.episodes ?? 0...0 { owned[f.id, default: []].insert(EpisodeKey(n, e)) }
             }
         }
-        let decisions = AutoGrab.decide(items: items, follows: follows, owned: owned, ownedMovies: ownedMovies,
-                                        history: history, prefs: prefs, styles: styles(for: follows.map(\.id)))
+        var languages: [String: [ReleaseLanguage]] = [:]
+        let withChoices = follows.map { f -> Follow in
+            var f = f
+            if let c = MyPrefs.shared.choice(f.id) {
+                if let q = c.quality { f.quality = q }
+                if let l = c.language { languages[f.id] = l.releaseOrder }
+            }
+            return f
+        }
+        let decisions = AutoGrab.decide(items: items, follows: withChoices, owned: owned, ownedMovies: ownedMovies,
+                                        history: history, prefs: prefs, styles: styles(for: follows.map(\.id)),
+                                        languages: languages)
         for dec in decisions {
             // pris à la main pendant ce passage
             if dec.follow.kind == .tv, let s = dec.info.season, let e = dec.info.episode,

@@ -527,6 +527,7 @@ struct PreviewDetailView: View {
     @State private var versionsError: String?
 
     private var key: String { Media.key(kind, tmdbId) }
+    @ObservedObject private var prefs = MyPrefs.shared
     @State private var scrollToVersions = false
     @State private var showAllVersions = false
     /// La recommandée et deux autres d'emblée (le choix compte : ce n'est pas du streaming) ; le reste sur demande.
@@ -540,6 +541,8 @@ struct PreviewDetailView: View {
                         hero(m)
                         DownloadPanel(entryId: key)
                         if tracker.configured { versionsSection(m).id("versions") }
+                        if let cast = m.cast, !cast.isEmpty { CastRow(cast: cast) }
+                        SimilarShelf(kind: kind, tmdbId: tmdbId)
                     }
                     .padding(.bottom, 60)
                     .onChange(of: scrollToVersions) { _, go in
@@ -565,6 +568,10 @@ struct PreviewDetailView: View {
                     Perf.log("fiche \(kind.rawValue):\(tmdbId)", since: t0)
                     await loadVersions(m)
                 } catch { self.error = error.localizedDescription }
+            }
+            // langue, qualité ou tailles changées (pour ce titre ou dans Mes préférences) : la meilleure version change
+            .onChange(of: "\(String(describing: prefs.choice(key)))|\(String(describing: prefs.mine))") { _, _ in
+                if let m = media { Task { await loadVersions(m) } }
             }
         }
     }
@@ -599,6 +606,7 @@ struct PreviewDetailView: View {
                             .lineLimit(4).frame(maxWidth: 560, alignment: .leading)
                     }
                     primaryActions(m).padding(.top, 8)
+                    TitleChoiceSummary(key: key, kind: kind)
                     if let e = tracker.error { Label(e, systemImage: "exclamationmark.triangle.fill").font(.system(size: 13)).foregroundStyle(.orange) }
                 }
                 .padding(.horizontal, Theme.margin)
@@ -669,6 +677,8 @@ struct PreviewDetailView: View {
             // façon Netflix : Lecture, Ma liste, et le reste dans ⋯
             MyListButton(media: m)
             Menu {
+                TitleChoiceMenu(key: key, kind: kind)
+                Divider()
                 if tracker.configured {
                     Button("Choisir une version à télécharger…") { versionsOpen = true; scrollToVersions = true }
                 } else {

@@ -55,7 +55,8 @@ public enum AutoGrab {
     /// - ownedMovies : fiches de films déjà présentes
     public static func decide(items: [TorznabItem], follows: [Follow], owned: [String: Set<EpisodeKey>],
                               ownedMovies: Set<String>, history: [GrabRecord],
-                              prefs globalPrefs: GrabPreferences, styles: [String: SeriesStyle] = [:]) -> [GrabDecision] {
+                              prefs globalPrefs: GrabPreferences, styles: [String: SeriesStyle] = [:],
+                              languages: [String: [ReleaseLanguage]] = [:]) -> [GrabDecision] {
         let grabbedHashes = Set(history.compactMap { $0.infoHash?.lowercased() })
         let candidates = items.filter { !grabbedHashes.contains(($0.infoHash ?? "").lowercased()) }
         var out: [GrabDecision] = []
@@ -63,7 +64,9 @@ public enum AutoGrab {
         for f in follows {
             let mine = candidates.filter { matches($0, f) }
             guard !mine.isEmpty else { continue }
-            let prefs = globalPrefs.overriding(f.quality)
+            var prefs = globalPrefs.overriding(f.quality)
+            // une langue choisie pour ce titre passe avant celle des préférences
+            if let l = languages[f.id] { prefs.languages = l }
             // une qualité choisie pour cette série passe avant celle de ses épisodes déjà là
             let style = f.quality == nil ? styles[f.id] : nil
 
