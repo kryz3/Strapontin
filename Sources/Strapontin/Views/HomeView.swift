@@ -21,7 +21,10 @@ struct HomeView: View {
     /// Façon Netflix : ce qu'on reprend, ce qu'on nous propose, sa liste, les tendances ; la bibliothèque ensuite.
     @ViewBuilder private var discovery: some View {
         if !picks.isEmpty { TMDbShelf(title: "Pour toi", results: picks) }
+        PersonalRows(range: 0..<3, showSkeleton: true)
         if !myList.isEmpty { TMDbShelf(title: "Ma liste", results: myList) }
+        GenreTiles()
+        PersonalRows(range: 3..<40)
         DiscoverRows()
     }
 
@@ -66,7 +69,11 @@ struct HomeView: View {
             .padding(.bottom, 50)
         }
         .ignoresSafeArea(edges: .top)
-        .task { await ForYouModel.shared.loadIfNeeded() }
+        .task {
+            await ForYouModel.shared.loadIfNeeded()
+            HomeRowsModel.shared.taken = Set(picks.map(HomeRows.key))
+            await HomeRowsModel.shared.appear()
+        }
     }
 }
 

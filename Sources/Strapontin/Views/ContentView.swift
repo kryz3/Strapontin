@@ -136,6 +136,8 @@ struct ContentView: View {
     private func destination(_ id: String) -> some View {
         if id.hasPrefix("all:") {
             LibraryPage(kind: id == "all:tv" ? .tv : .movie)
+        } else if let (k, g) = GenreLink.parse(id) {
+            GenrePage(kind: k, genreId: g)
         } else if let ep = EpisodeLink.parse(id) {
             EpisodeView(tmdbId: ep.tmdbId, season: ep.season, episode: ep.episode)
         } else if let (k, tmdbId) = TMDbLink.parse(id) ?? TMDbLink.parseKey(id) {

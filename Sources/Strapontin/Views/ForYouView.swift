@@ -32,13 +32,23 @@ final class ForYouModel: ObservableObject {
     private var genreMaps: [MediaKind: [String: Int]] = [:]
     private var page = 1
     private var shown = Set<String>()
+    /// Candidats du dernier passage chez TMDb : chaque ouverture en refait un tirage sans réseau.
+    private var pool: [TMDbPick] = []
+    private var poolAt: Date?
+    private var drawnAt: Date?
+    /// Change à chaque tirage : le fil revient en haut.
+    @Published private(set) var drawId = 0
+    private let shownKey = "forYouShown"
+    private var recentShown: [String: Date] = [:]
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: defaultsKey),
            let r = try? JSONDecoder().decode([String: Stored].self, from: data) { reactions = r }
+        if let data = UserDefaults.standard.data(forKey: shownKey),
+           let r = try? JSONDecoder().decode([String: Date].self, from: data) { recentShown = r }
     }
 
-    private func client() -> TMDbClient? {
+    func client() -> TMDbClient? {
         let s = AppSettings.shared
         return s.effectiveTMDbKey.isEmpty ? nil : TMDbClient(key: s.effectiveTMDbKey, language: s.tmdbLanguage, omdbKey: s.omdbKey)
     }
@@ -76,12 +86,50 @@ final class ForYouModel: ObservableObject {
             }
             for await list in group { candidates += list }
         }
-        let ranked = Recommender.rank(candidates, profile: profile, exclude: excluded())
-        cards = ranked
-        shown = Set(ranked.map(\.id))
-        Perf.log("pour toi : \(ranked.count) cartes", since: t0)
-        if ranked.isEmpty { error = "Rien à proposer pour l'instant : réessaie dans un moment." }
-        prefetch(around: ranked.first?.id)
+        pool = candidates
+        poolAt = Date()
+        draw()
+        Perf.log("pour toi : \(cards.count) cartes", since: t0)
+        if cards.isEmpty { error = "Rien à proposer pour l'instant : réessaie dans un moment." }
+    }
+
+    /// Nouveau tirage sans réseau : même classement, haut du fil mélangé, ce qu'on a vu passer récemment à la fin.
+    func draw() {
+        let ranked = Recommender.rank(pool, profile: currentProfile(), exclude: excluded())
+        cards = FeedDraw.order(ranked, id: \.id, recent: recentlyShown(), seed: UInt64.random(in: 0...UInt64.max))
+        shown = Set(cards.map(\.id))
+        drawnAt = Date()
+        drawId += 1
+        prefetch(around: cards.first?.id)
+    }
+
+    /// À chaque ouverture de l'onglet : un nouveau tirage si on l'a quitté depuis plus de quelques minutes
+    /// (juste après, on retrouve sa place) ; les candidats sont redemandés à TMDb au-delà de six heures.
+    func refreshIfStale() async {
+        if cards.isEmpty { await loadIfNeeded(); return }
+        guard !loading, Date().timeIntervalSince(drawnAt ?? .distantPast) > Self.keepPosition else { return }
+        if Date().timeIntervalSince(poolAt ?? .distantPast) > 6 * 3600 { await rebuild() } else { draw() }
+    }
+
+    /// « Nouvelles suggestions » : tirage immédiat.
+    func newSuggestions() async {
+        if Date().timeIntervalSince(poolAt ?? .distantPast) > 6 * 3600 { await rebuild() } else { draw() }
+    }
+
+    static let keepPosition: TimeInterval = 4 * 60
+
+    /// Cartes vues passer : on ne les remontre pas en tête pendant trois jours.
+    func markShown(_ id: String) {
+        guard recentShown[id].map({ Date().timeIntervalSince($0) > 3600 }) ?? true else { return }
+        recentShown[id] = Date()
+        let limit = Date().addingTimeInterval(-7 * 86400)
+        recentShown = recentShown.filter { $0.value > limit }
+        if let data = try? JSONEncoder().encode(recentShown) { UserDefaults.standard.set(data, forKey: shownKey) }
+    }
+
+    private func recentlyShown() -> Set<String> {
+        let limit = Date().addingTimeInterval(-3 * 86400)
+        return Set(recentShown.filter { $0.value > limit }.keys)
     }
 
     /// Plus de cartes quand on arrive vers la fin du fil.
@@ -95,6 +143,7 @@ final class ForYouModel: ObservableObject {
         for kind in [MediaKind.movie, .tv] {
             more += (try? await c.discover(kind, genres: topGenres(profile, kind: kind), page: page)) ?? []
         }
+        pool += more
         let ranked = Recommender.rank(more, profile: profile, exclude: excluded().union(shown))
         cards += ranked
         shown.formUnion(ranked.map(\.id))
@@ -103,6 +152,7 @@ final class ForYouModel: ObservableObject {
     /// Fiche complète (distribution, durée, logo) de la carte affichée et des deux suivantes ; leurs grands fonds aussi.
     func prefetch(around id: String?) {
         guard let id, let i = cards.firstIndex(where: { $0.id == id }), let c = client() else { return }
+        markShown(id)
         for card in cards[i..<min(cards.count, i + 3)] {
             RemoteImageLoader.shared.prefetch(TMDbClient.imageURL(card.backdropPath, size: "w1280"))
             guard details[card.id] == nil else { continue }
@@ -166,18 +216,34 @@ final class ForYouModel: ObservableObject {
 
     // MARK: goûts
 
+    /// Genres TMDb (nom, identifiant), dans l'ordre des goûts puis alphabétique.
+    func genreList(_ kind: MediaKind) -> [(id: Int, name: String)] {
+        let p = currentProfile()
+        return (genreMaps[kind] ?? [:]).map { (id: $0.value, name: $0.key) }
+            .sorted { a, b in
+                let wa = p.genres[a.id] ?? 0, wb = p.genres[b.id] ?? 0
+                return wa != wb ? wa > wb : a.name < b.name
+            }
+    }
+
+    func genreName(_ id: Int, kind: MediaKind) -> String? {
+        (genreMaps[kind] ?? [:]).first { $0.value == id }?.key
+    }
+
+    func ensureGenres() async { if let c = client() { await loadGenres(c) } }
+
     private func save() {
         if let data = try? JSONEncoder().encode(reactions) { UserDefaults.standard.set(data, forKey: defaultsKey) }
     }
 
-    private func loadGenres(_ c: TMDbClient) async {
+    func loadGenres(_ c: TMDbClient) async {
         for kind in [MediaKind.movie, .tv] where genreMaps[kind] == nil {
             genreMaps[kind] = (try? await c.genreIds(kind)) ?? [:]
         }
     }
 
     /// Titres regardés en streaming (IPTV) : leurs genres comptent dans les goûts comme ceux de la bibliothèque.
-    private func streamedTitles() -> [(StreamRecord, Media)] {
+    func streamedTitles() -> [(StreamRecord, Media)] {
         var seen = Set<String>()
         return IPTVStore.shared.streams.compactMap { r -> (StreamRecord, Media)? in
             guard let k = r.mediaKey, seen.insert(k).inserted,
@@ -186,7 +252,7 @@ final class ForYouModel: ObservableObject {
         }
     }
 
-    private func loadStreamedDetails(_ c: TMDbClient) async {
+    func loadStreamedDetails(_ c: TMDbClient) async {
         var seen = Set<String>()
         for r in IPTVStore.shared.streams.prefix(30) {
             guard let k = r.mediaKey, seen.insert(k).inserted, details[k] == nil, LibraryStore.shared.media[k] == nil,
@@ -195,13 +261,13 @@ final class ForYouModel: ObservableObject {
         }
     }
 
-    private func genreIds(_ m: Media) -> [Int] {
+    func genreIds(_ m: Media) -> [Int] {
         let map = genreMaps[m.kind] ?? [:]
         return m.genres.compactMap { map[$0] }
     }
 
     /// Les signaux : bibliothèque, temps regardé, vus, Ma liste, réactions.
-    private func currentProfile() -> TasteProfile {
+    func currentProfile() -> TasteProfile {
         var signals: [TasteProfile.Signal] = []
         let now = Date().timeIntervalSince1970
         for item in LibraryStore.shared.items {
@@ -227,14 +293,14 @@ final class ForYouModel: ObservableObject {
         return TasteProfile.build(signals)
     }
 
-    private func topGenres(_ p: TasteProfile, kind: MediaKind) -> [Int] {
+    func topGenres(_ p: TasteProfile, kind: MediaKind, count: Int = 3) -> [Int] {
         let valid = Set((genreMaps[kind] ?? [:]).values)
         return p.genres.filter { $0.value > 0 && (valid.isEmpty || valid.contains($0.key)) }
-            .sorted { $0.value > $1.value }.prefix(3).map(\.key)
+            .sorted { $0.value > $1.value }.prefix(count).map(\.key)
     }
 
     /// Titres de départ : J'aime récents, puis ce qui a été regardé récemment, puis le reste de la bibliothèque.
-    private func seedTitles() -> [(kind: MediaKind, tmdbId: Int, title: String)] {
+    func seedTitles() -> [(kind: MediaKind, tmdbId: Int, title: String)] {
         var out: [(MediaKind, Int, String)] = []
         var seen = Set<String>()
         for r in reactions.values.filter({ $0.reaction == .like }).sorted(by: { $0.date > $1.date }).prefix(4) {
@@ -255,7 +321,7 @@ final class ForYouModel: ObservableObject {
     }
 
     /// Ce qu'on ne propose pas : déjà là, déjà vu, refusé, suivi.
-    private func excluded() -> Set<String> {
+    func excluded() -> Set<String> {
         var out = Set(LibraryStore.shared.media.keys)
         out.formUnion(reactions.filter { $0.value.reaction != .like }.keys)
         out.formUnion(TrackerModel.shared.follows.map(\.id))
@@ -301,8 +367,23 @@ struct ForYouView: View {
             }
         }
         .background(Theme.background)
-        .task { await model.loadIfNeeded() }
+        .task { await model.refreshIfStale() }
         .onChange(of: current) { _, id in model.prefetch(around: id) }
+        .onChange(of: model.drawId) { _, _ in current = model.cards.first?.id }
+        .overlay(alignment: .topTrailing) {
+            if !model.cards.isEmpty {
+                Button { Task { await model.newSuggestions() } } label: {
+                    Label("Nouvelles suggestions", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule()).overlay(Capsule().stroke(.white.opacity(0.15)))
+                }
+                .buttonStyle(.plain)
+                .help("Un nouveau tirage, sans ce que tu viens de voir passer")
+                .padding(.top, 84).padding(.trailing, Theme.margin)
+                .disabled(model.loading)
+            }
+        }
     }
 
     private func step(_ d: Int) {
