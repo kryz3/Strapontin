@@ -43,10 +43,16 @@ documentation are in French.*
   « Ajoutés récemment », par genre ; fiches immersives, distribution, informations.
 - Séries épisode par épisode : image, date, durée et résumé de chaque épisode, une fiche par épisode avec
   précédent / suivant.
-- Accueil façon Netflix : « À suivre » en tête, Pour toi, Ma liste, tendances, puis ta bibliothèque. Fiche simple :
-  « Lire ▾ » (choix de la source), « + » Ma liste, « ⋯ ».
+- Accueil façon Netflix et personnalisé : « À suivre », Pour toi, nouveaux épisodes de tes séries, « Parce que tu
+  as regardé… », tes genres, « Avec [acteur] », dispo en streaming, pépites, films courts, rangées par genre et
+  « Parcourir par genre » (page filtrable : films ou séries, tri, époque, note, streaming). L'ordre change à chaque
+  ouverture. Fiche simple : « Lire ▾ » (choix de la source), « + » Ma liste, « ⋯ », et « Titres similaires » pour
+  aller de fiche en fiche.
 - **Pour toi** (⌘4) : un fil de programmes choisis d'après tes goûts (bibliothèque, ce que tu regardes, Ma liste,
-  réactions), calculé sur ton Mac. **Historique** (⌘Y), **Ma liste**, recherche par acteur.
+  réactions), calculé sur ton Mac ; un nouveau tirage à chaque ouverture et « Nouvelles suggestions ».
+- **Mes préférences** (langue VF / VOSTFR / VO, qualité, tailles maximales) valent partout : téléchargements, Ma
+  liste, ordre des versions en streaming, audio et sous-titres. Ce que tu choisis pour un film ou une série (source,
+  version, pistes, langue, qualité) est retenu pour lui, épisodes suivants compris. **Historique** (⌘Y), **Ma liste**, recherche par acteur.
 
 **Un titre, plusieurs sources**
 - Un film ou un épisode peut se lire depuis un fichier de la bibliothèque, en streaming ou après téléchargement :
@@ -107,6 +113,7 @@ Toutes les clés se saisissent dans les Réglages, ou dans un fichier `.env` si 
 
 | Réglage | Où | |
 |---|---|---|
+| Langue, qualité, tailles maximales | Réglages › Préférences | VF, 1080p, 4 Go par film, 2 Go par épisode par défaut ; chaque titre peut avoir les siens (⋯ de sa fiche) |
 | Dossiers de la bibliothèque | Réglages › Bibliothèque | `~/Documents/Films` et `~/Documents/Séries` par défaut |
 | Clé TMDb | Réglages › Fiches | fournie avec les versions publiées ; la tienne passe avant ([clé gratuite](https://www.themoviedb.org/settings/api)) |
 | Clé OMDb | Réglages › Fiches | facultative, pour la note IMDb |

@@ -5,6 +5,24 @@ La section d'une version sert de notes à sa release GitHub.
 
 ## [Non publié]
 
+## [0.1.6] - 2026-11-28
+
+- **Accueil personnalisé** : nouveaux épisodes de tes séries, « Parce que tu as regardé… », « Tes genres »,
+  « Avec [acteur] », « Dispo en streaming chez toi », pépites, films de moins de 1 h 40, rangées par genre.
+  Sans doublon ni ce que tu as déjà vu ou refusé ; l'ordre change à chaque ouverture.
+- **Parcourir par genre** : une page par genre, filtrable (films ou séries, populaires / mieux notés / récents,
+  époque, note, dispo en streaming).
+- **Pour toi se renouvelle** : nouveau tirage à chaque ouverture, sans remontrer ce que tu viens de voir passer,
+  et un bouton « Nouvelles suggestions ».
+- **Titres similaires** en bas de chaque fiche, pour aller de fiche en fiche.
+- **Mes préférences** (Réglages › Préférences) : langue, qualité, taille maximale d'un film et d'un épisode,
+  appliquées partout — téléchargements, Ma liste, ordre des versions en streaming (la langue d'abord : plus de 4K
+  VOSTFR devant une VF), audio et sous-titres (en VF, pas de sous-titres sur l'audio français). Tes réglages
+  d'avant sont repris.
+- **Choix retenus par titre** : la source, la version en streaming, l'audio et les sous-titres, la langue ou la
+  qualité choisis pour un film ou une série passent avant tes préférences (toute la série, épisode suivant et Ma
+  liste compris). La fiche l'indique, avec « Réinitialiser ».
+
 ## [0.1.5] - 2026-11-28
 
 - **Nouvelle organisation, façon Netflix** : onglets Accueil · Pour toi · Films · Séries · Ma liste · En direct.
