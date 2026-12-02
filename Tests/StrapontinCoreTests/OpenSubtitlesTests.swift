@@ -163,5 +163,10 @@ final class SubtitleSyncTests: XCTestCase {
         XCTAssertEqual(SubtitleAligner.plausible([1], cues: cues, videoDuration: 1243.87), [1])   // rien ne va : on garde
         XCTAssertEqual(SubtitleAligner.maxOffset(videoDuration: 1243.87), 62.1935, accuracy: 1e-3)
         XCTAssertEqual(SubtitleAligner.maxOffset(videoDuration: 7200), 120)
+        // un crédit « Sync by » tout à la fin ne compte pas
+        let credited = [SubtitleCue(start: 1, end: 2, text: "Hi"), SubtitleCue(start: 1230, end: 1240, text: "Bye"),
+                        SubtitleCue(start: 1300, end: 1305, text: "Sync by n17t01 - www.addic7ed.com")]
+        XCTAssertTrue(SubtitleAligner.plausible([1], cues: credited, videoDuration: 1243.87).contains(1))
+        XCTAssertTrue(SubtitleAligner.plausible(SubtitleAligner.ratios.map(\.ratio), cues: credited, videoDuration: 1243.87).contains(1))
     }
 }

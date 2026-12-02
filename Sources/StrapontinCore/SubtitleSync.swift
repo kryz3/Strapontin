@@ -239,7 +239,10 @@ public enum SubtitleAligner {
     /// (à 2 s près). Un sous-titre de 21:02 sur une vidéo de 20:43 doit donc être accéléré (23,976 → 25 : 20:10).
     /// Si aucune ne convient (vidéo coupée, sous-titre d'un autre montage), on les garde toutes.
     public static func plausible(_ ratios: [Double], cues: [SubtitleCue], videoDuration: Double) -> [Double] {
-        guard videoDuration > 60, let last = cues.map(\.end).max() else { return ratios }
+        // les crédits ajoutés à la fin (« Sync by… », adresse d'un site) ne sont pas du dialogue
+        let credit = #"(?i)sync|subtitle|sous-titr|addic7ed|opensubtitles|www\.|https?://|\.(com|org|net)\b"#
+        let dialogue = cues.filter { $0.text.range(of: credit, options: .regularExpression) == nil }
+        guard videoDuration > 60, let last = (dialogue.isEmpty ? cues : dialogue).map(\.end).max() else { return ratios }
         let ok = ratios.filter { last * $0 <= videoDuration + 2 }
         return ok.isEmpty ? ratios : ok
     }
