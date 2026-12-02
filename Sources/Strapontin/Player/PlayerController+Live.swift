@@ -270,14 +270,17 @@ enum OnlineSubs: Equatable {
 
 extension PlayerController {
     /// Cherche les sous-titres du titre en cours (film, ou série + saison + épisode TMDb), quelle que soit la source.
-    func searchSubtitles() {
+    func searchSubtitles() { searchSubtitles(languages: nil) }
+
+    /// `languages` : à la place des langues des Réglages (épisode suivant : la langue choisie pour la série).
+    func searchSubtitles(languages: [String]?) {
         let s = AppSettings.shared
         let key = s.effectiveOpenSubtitlesKey
         guard !key.isEmpty else {
             model.onlineSubs = .message("Ajoute une clé OpenSubtitles dans Réglages › Lecture (gratuite sur opensubtitles.com).")
             return
         }
-        let langs = s.onlineSubLangs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
+        let langs = languages ?? s.onlineSubLangs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
         let client = OpenSubtitlesClient(apiKey: key, userAgent: "Strapontin v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0")")
         let title = currentTitle
         let item = index < queue.count ? queue[index] : nil
@@ -356,6 +359,8 @@ extension PlayerController {
                     try data.write(to: url)
                 }
                 loadExternalSubtitle(url, title: name, subtitleFps: fps, auto: true)
+                // retenu pour la série (ou le film) : l'épisode suivant aura ses sous-titres dans cette langue
+                if let k = currentTitle?.mediaKey, let lang = picked?.language { OnlineSubtitlePref.set(k, lang) }
                 // la liste reste ouverte, celui chargé coché : on peut en essayer un autre en un clic
                 if case .results = results { model.onlineSubs = results } else { model.onlineSubs = .idle }
                 model.loadedOnlineSub = fileId

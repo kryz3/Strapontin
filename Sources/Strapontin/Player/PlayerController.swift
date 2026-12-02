@@ -572,6 +572,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
                 self.apply((saved.audio, saved.subtitle), to: tracks)
             }
             self.refreshTracks()
+            if self.index < self.queue.count, self.queue[self.index].live == nil { self.restoreOnlineSubtitles(tracks: tracks) }
         }
         player.chapters { [weak self] chapters, duration in
             guard let self, !self.closing, self.index < self.queue.count, self.queue[self.index].path == path else { return }
@@ -999,6 +1000,7 @@ extension PlayerController: PlayerActions {
         return nil
     }
     func select(_ track: Track?, type: String) {
+        if type == "sub", track?.traits.external != true { forgetOnlineSubtitles() }
         player.select(track, type: type)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.refreshTracks(); self.rememberTracks() }
     }

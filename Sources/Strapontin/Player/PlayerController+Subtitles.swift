@@ -216,3 +216,42 @@ extension PlayerController {
         model.subSync?.status = .done(text)
     }
 }
+
+/// Langue des sous-titres en ligne choisie pour une série ou un film : l'épisode suivant les retrouve tout seul.
+enum OnlineSubtitlePref {
+    private static let key = "onlineSubtitleLanguage"
+    static func get(_ mediaKey: String) -> String? {
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[mediaKey]
+    }
+    static func set(_ mediaKey: String, _ language: String?) {
+        var all = (UserDefaults.standard.dictionary(forKey: key) as? [String: String]) ?? [:]
+        all[mediaKey] = language
+        UserDefaults.standard.set(all, forKey: key)
+    }
+    /// « en » (OpenSubtitles) et « eng » (piste mpv) : même langue ?
+    static func same(_ code: String, _ track: String?) -> Bool {
+        guard let t = track?.lowercased(), !t.isEmpty else { return false }
+        let aliases: [String: [String]] = [
+            "en": ["en", "eng"], "fr": ["fr", "fre", "fra"], "es": ["es", "spa"], "de": ["de", "ger", "deu"],
+            "it": ["it", "ita"], "pt": ["pt", "por"], "pt-br": ["pt", "por", "pob"], "nl": ["nl", "dut", "nld"],
+            "ja": ["ja", "jpn"], "ko": ["ko", "kor"], "zh-cn": ["zh", "chi", "zho"], "ar": ["ar", "ara"], "ru": ["ru", "rus"],
+        ]
+        return (aliases[code.lowercased()] ?? [code.lowercased()]).contains(t)
+    }
+}
+
+extension PlayerController {
+    /// Épisode (ou film) qui démarre : si des sous-titres en ligne avaient été choisis pour ce titre, et que la vidéo n'a
+    /// pas de piste dans cette langue, on va chercher les mêmes tout seul (puis calage automatique).
+    func restoreOnlineSubtitles(tracks: [Track]) {
+        guard let k = currentTitle?.mediaKey, let lang = OnlineSubtitlePref.get(k) else { return }
+        if tracks.contains(where: { $0.type == "sub" && !$0.traits.external && OnlineSubtitlePref.same(lang, $0.traits.language) }) { return }
+        searchSubtitles(languages: [lang])
+    }
+
+    /// Un choix fait à la main dans le panneau (piste de la vidéo, ou « Désactivés ») remplace les sous-titres en ligne
+    /// retenus pour ce titre.
+    func forgetOnlineSubtitles() {
+        if let k = currentTitle?.mediaKey { OnlineSubtitlePref.set(k, nil) }
+    }
+}
