@@ -300,9 +300,7 @@ extension PlayerController {
             do {
                 // la cadence de la vidéo (25 i/s pour beaucoup de flux IPTV européens) : on préfère les sous-titres faits
                 // pour la même, et sinon la vitesse sera corrigée toute seule
-                let videoFps: Double? = await withCheckedContinuation { c in
-                    player.get("container-fps") { c.resume(returning: $0.flatMap(Double.init)) }
-                }
+                let videoFps: Double? = await withCheckedContinuation { c in videoFrameRate { c.resume(returning: $0) } }
                 // l'empreinte du fichier (début + fin), pour trouver les sous-titres faits pour exactement ce fichier
                 let hash: String?
                 if let u = localFile {

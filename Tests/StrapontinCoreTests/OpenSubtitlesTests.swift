@@ -152,4 +152,16 @@ final class SubtitleSyncTests: XCTestCase {
         let json = #"{"data":[{"attributes":{"language":"fr","fps":25.0,"files":[{"file_id":9}]}}]}"#
         XCTAssertEqual(OpenSubtitlesClient.parseSearch(Data(json.utf8)).first?.fps, 25)
     }
+
+    /// Cas réel (How I Met Your Mother S06E01 en IPTV) : vidéo de 20:43,87, sous-titre HDTV dont la dernière réplique
+    /// finit à 21:02,59. Sans accélérer, impossible ; 23,976 → 25 la met à 20:10.
+    func testDurationRulesOutUnchangedSpeed() {
+        let cues = [SubtitleCue(start: 0.8, end: 2, text: ""), SubtitleCue(start: 1260, end: 1262.59, text: "")]
+        let r = SubtitleAligner.plausible(SubtitleAligner.ratios.map(\.ratio), cues: cues, videoDuration: 1243.87)
+        XCTAssertFalse(r.contains(1))
+        XCTAssertEqual(r.first!, (24000.0 / 1001) / 25, accuracy: 1e-9)
+        XCTAssertEqual(SubtitleAligner.plausible([1], cues: cues, videoDuration: 1243.87), [1])   // rien ne va : on garde
+        XCTAssertEqual(SubtitleAligner.maxOffset(videoDuration: 1243.87), 62.1935, accuracy: 1e-3)
+        XCTAssertEqual(SubtitleAligner.maxOffset(videoDuration: 7200), 120)
+    }
 }

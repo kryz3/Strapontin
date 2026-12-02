@@ -235,6 +235,21 @@ public enum SubtitleAligner {
         return out
     }
 
+    /// Garde les vitesses compatibles avec la durée : la dernière réplique ne peut pas tomber après la fin de la vidéo
+    /// (à 2 s près). Un sous-titre de 21:02 sur une vidéo de 20:43 doit donc être accéléré (23,976 → 25 : 20:10).
+    /// Si aucune ne convient (vidéo coupée, sous-titre d'un autre montage), on les garde toutes.
+    public static func plausible(_ ratios: [Double], cues: [SubtitleCue], videoDuration: Double) -> [Double] {
+        guard videoDuration > 60, let last = cues.map(\.end).max() else { return ratios }
+        let ok = ratios.filter { last * $0 <= videoDuration + 2 }
+        return ok.isEmpty ? ratios : ok
+    }
+
+    /// Décalage maximal cherché : 5 % de la durée, entre 30 s et 2 min. Au-delà, ce n'est plus un décalage mais un
+    /// autre montage, et un « calage » à 2 min 39 sur un épisode de 20 min est forcément faux.
+    public static func maxOffset(videoDuration: Double) -> Double {
+        min(120, max(30, videoDuration * 0.05))
+    }
+
     public static func label(ratio: Double) -> String {
         ratios.first { abs($0.ratio - ratio) < 1e-6 }?.label ?? String(format: "× %.4f", ratio)
     }
@@ -309,6 +324,8 @@ public enum SubtitleAligner {
                 let v = re[(shift % n + n) % n]
                 if v > bestValue { bestValue = v; bestShift = shift }
             }
+            // collé à la limite : le vrai maximum est au-delà, donc hors de portée ; on ne le croit pas
+            if abs(bestShift) >= maxShift { continue }
             let score = bestValue / positives
             if ratio == 1 { unchanged = re[0] / positives }
             // un étirement doit vraiment faire mieux que « rien » pour être retenu

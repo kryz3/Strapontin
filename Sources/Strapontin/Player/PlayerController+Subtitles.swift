@@ -72,13 +72,23 @@ extension PlayerController {
         rememberSyncTrack()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.refreshTracks() }
         guard auto, syncCues != nil else { return }
-        player.get("container-fps") { [weak self] v in
-            guard let self, self.syncCues != nil else { return }
-            let videoFps = v.flatMap(Double.init)
-            let candidates = SubtitleAligner.candidates(subtitleFps: subtitleFps, videoFps: videoFps)
-            // vitesse sûre (les deux cadences connues) : appliquée tout de suite, l'écoute ne cherche que le décalage
-            if candidates.count == 1, let r = candidates.first, r != 1 { self.writeSync(offset: 0, ratio: r) }
+        videoFrameRate { [weak self] videoFps in
+            guard let self, let cues = self.syncCues else { return }
+            // cadences, puis durée : la dernière réplique doit tomber avant la fin de la vidéo
+            let candidates = SubtitleAligner.plausible(SubtitleAligner.candidates(subtitleFps: subtitleFps, videoFps: videoFps),
+                                                       cues: cues, videoDuration: self.model.duration)
+            // vitesse d'origine exclue (cadences, ou durée) : la plus probable est appliquée tout de suite, sans attendre
+            // l'écoute, qui ne fait ensuite qu'affiner
+            if !candidates.contains(1), let r = candidates.first { self.writeSync(offset: 0, ratio: r) }
             self.autoSyncSubtitle(ratios: candidates, videoFps: videoFps)
+        }
+    }
+
+    /// Cadence de la vidéo : celle du conteneur, sinon celle que mpv mesure au décodage (flux sans l'information).
+    func videoFrameRate(_ done: @escaping (Double?) -> Void) {
+        player.get("container-fps") { [weak self] v in
+            if let f = v.flatMap(Double.init), f > 1 { done(f); return }
+            self?.player.get("estimated-vf-fps") { done($0.flatMap(Double.init).flatMap { $0 > 1 ? $0 : nil }) }
         }
     }
 
@@ -157,7 +167,11 @@ extension PlayerController {
 
     /// Analyse le son et cale le sous-titre dessus. `ratios` : les vitesses à essayer (toutes par défaut). Fichier :
     /// tout le film ; streaming : trois extraits de 40 s, pour ne lire qu'une petite partie du flux.
-    func autoSyncSubtitle() { autoSyncSubtitle(ratios: SubtitleAligner.ratios.map(\.ratio), videoFps: nil) }
+    func autoSyncSubtitle() {
+        guard let cues = syncCues else { return }
+        autoSyncSubtitle(ratios: SubtitleAligner.plausible(SubtitleAligner.ratios.map(\.ratio), cues: cues, videoDuration: model.duration),
+                         videoFps: nil)
+    }
 
     func autoSyncSubtitle(ratios: [Double], videoFps: Double?) {
         guard let cues = syncCues, index < queue.count, model.duration > 60 else {
@@ -183,7 +197,8 @@ extension PlayerController {
                                                    },
                                                    cancelled: { Task.isCancelled })
             let result = segments.flatMap {
-                SubtitleAligner.align(speech: SubtitleAligner.speech(segments: $0), cues: cues, ratios: ratios)
+                SubtitleAligner.align(speech: SubtitleAligner.speech(segments: $0), cues: cues,
+                                      maxOffset: SubtitleAligner.maxOffset(videoDuration: duration), ratios: ratios)
             }
             if Task.isCancelled { return }
             await self?.finishAutoSync(result, videoFps: videoFps)
