@@ -150,12 +150,16 @@ public static class LocalPort
     {
         try
         {
-            using var s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            var r = s.BeginConnect(IPAddress.Parse(host), port, null, null);
-            var ok = r.AsyncWaitHandle.WaitOne(300);
-            if (!ok) return false;
-            s.EndConnect(r);
-            return true;
+            // connexion non bloquante puis attente sur le socket lui-même : ne dépend pas du pool de threads
+            using var s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { Blocking = false };
+            try { s.Connect(IPAddress.Parse(host), port); return true; }
+            catch (SocketException e) when (e.SocketErrorCode is SocketError.WouldBlock or SocketError.InProgress) { }
+            // Windows signale un refus dans la liste « erreur », Linux et macOS dans la liste « écriture »
+            var write = new List<Socket> { s };
+            var error = new List<Socket> { s };
+            Socket.Select(null, write, error, 1_000_000);
+            if (write.Count == 0 || error.Count > 0) return false;
+            return (int?)s.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.Error) == 0;
         }
         catch { return false; }
     }

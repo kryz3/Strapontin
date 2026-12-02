@@ -97,6 +97,8 @@ public sealed class TorznabClient
 
     public List<int> MovieCategories { get; }
     public List<int> TvCategories { get; }
+    /// Adresse de l'API, sans espaces ni « / » final.
+    public string Endpoint => endpoint;
 
     readonly string endpoint;
     readonly string apiKey;

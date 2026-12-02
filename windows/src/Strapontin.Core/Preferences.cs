@@ -1,8 +1,14 @@
+using System.Text.Json.Serialization;
 namespace Strapontin.Core;
 
 /// La langue voulue, en un mot : elle décide des versions téléchargées, de l'ordre des versions en streaming, et des
 /// pistes audio et sous-titres du lecteur.
-public enum LanguagePref { VF, VOSTFR, VO }
+public enum LanguagePref
+{
+    [JsonStringEnumMemberName("VF")] VF,
+    [JsonStringEnumMemberName("VOSTFR")] VOSTFR,
+    [JsonStringEnumMemberName("VO")] VO,
+}
 
 public static class LanguagePrefExt
 {

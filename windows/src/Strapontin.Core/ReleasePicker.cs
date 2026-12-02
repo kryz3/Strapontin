@@ -80,7 +80,16 @@ public sealed record ReleaseInfo
     }
 }
 
-public enum ReleaseLanguage { Multi, Vff, Vfq, French, Vostfr, Vo }
+// mêmes valeurs enregistrées que la version Mac
+public enum ReleaseLanguage
+{
+    [JsonStringEnumMemberName("MULTi")] Multi,
+    [JsonStringEnumMemberName("VFF")] Vff,
+    [JsonStringEnumMemberName("VFQ")] Vfq,
+    [JsonStringEnumMemberName("FRENCH")] French,
+    [JsonStringEnumMemberName("VOSTFR")] Vostfr,
+    [JsonStringEnumMemberName("VO")] Vo,
+}
 
 public static class ReleaseLanguageExt
 {
@@ -104,7 +113,13 @@ public static class ReleaseLanguageExt
 }
 
 /// La qualité voulue, en termes simples (Réglages › Téléchargements, ou par série depuis sa fiche).
-public enum QualityChoice { Hd720, FullHD, UhdIfAvailable, Best }
+public enum QualityChoice
+{
+    [JsonStringEnumMemberName("720p")] Hd720,
+    [JsonStringEnumMemberName("1080p")] FullHD,
+    [JsonStringEnumMemberName("4K si disponible")] UhdIfAvailable,
+    [JsonStringEnumMemberName("La meilleure")] Best,
+}
 
 public static class QualityChoiceExt
 {
@@ -136,11 +151,12 @@ public sealed record GrabPreferences
     public double MaxSizeGB { get; set; }                      // 0 = pas de limite
     public List<string> AvoidWords { get; set; } = ["cam", "hdcam", "telesync", "ts", "screener"];
 
-    QualityChoice quality = QualityChoice.FullHD;
-    /// Qualité choisie dans les réglages ; fixe `Resolution` et `MaxResolution`.
+    QualityChoice? quality;
+    /// Qualité choisie dans les réglages ; fixe `Resolution` et `MaxResolution`. Absente d'un ancien fichier
+    /// (seulement une résolution visée) : déduite de la résolution, comme sur Mac.
     public QualityChoice Quality
     {
-        get => quality;
+        get => quality ?? (Resolution >= 2160 ? QualityChoice.UhdIfAvailable : Resolution <= 720 ? QualityChoice.Hd720 : QualityChoice.FullHD);
         set { quality = value; (Resolution, MaxResolution) = value.Resolutions(); }
     }
 

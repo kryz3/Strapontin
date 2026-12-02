@@ -54,7 +54,7 @@ public static class Recommender
     /// - candidates : propositions (la même fiche peut venir de plusieurs titres aimés : c'est un bon signe).
     /// - exclude : déjà dans la bibliothèque, déjà vu, déjà refusé, déjà montré.
     /// - discovery : part de cartes « découverte » (hors des genres habituels), 1 sur 6 par défaut.
-    public static List<TMDbPick> Rank(IEnumerable<TMDbPick> candidates, TasteProfile profile, ISet<string> exclude, int every = 6)
+    public static List<TMDbPick> Rank(IEnumerable<TMDbPick> candidates, TasteProfile profile, ISet<string> exclude, int discovery = 6)
     {
         // regroupe les doublons : combien de titres aimés mènent à celui-ci
         var byKey = new Dictionary<string, (TMDbPick Pick, int Sources)>();
@@ -91,7 +91,7 @@ public static class Recommender
         var recent = new List<int>();
         while (pool.Count > 0)
         {
-            var wantDiscovery = every > 0 && (outp.Count + 1) % every == 0;
+            var wantDiscovery = discovery > 0 && (outp.Count + 1) % discovery == 0;
             var idx = 0;
             var d = wantDiscovery ? pool.FindIndex(x => x.Aff <= 0.15) : -1;
             if (d >= 0) idx = d;
