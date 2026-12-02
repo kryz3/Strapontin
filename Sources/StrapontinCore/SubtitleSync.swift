@@ -206,6 +206,35 @@ public enum SubtitleAligner {
         (24 / (24000.0 / 1001), "24 → 23,976 i/s"), ((24000.0 / 1001) / 24, "23,976 → 24 i/s"),
     ]
 
+    /// Cadence normalisée : 23,976, 24, 25, 29,97 ou 30 (50 → 25, 59,94 → 29,97, 48 → 24 : vidéo désentrelacée
+    /// ou doublée). nil si on ne reconnaît rien.
+    public static func standardFps(_ f: Double) -> Double? {
+        guard f > 1 else { return nil }
+        let base = f > 40 ? f / 2 : f
+        let known = [24000.0 / 1001, 24, 25, 30000.0 / 1001, 30]
+        guard let best = known.min(by: { abs($0 - base) < abs($1 - base) }), abs(best - base) < 0.03 else { return nil }
+        return best
+    }
+
+    /// L'étirement qui fait passer un sous-titre fait pour `subtitleFps` sur une vidéo à `videoFps` : 23,976 → 25 donne
+    /// 0,959 (la même scène arrive 4 % plus tôt dans une vidéo accélérée à 25 i/s). nil si l'une des deux est inconnue.
+    public static func ratio(subtitleFps: Double, videoFps: Double) -> Double? {
+        guard let s = standardFps(subtitleFps), let v = standardFps(videoFps) else { return nil }
+        if abs(s - v) < 1e-6 { return 1 }
+        return ratios.map(\.ratio).first { abs($0 - s / v) < 1e-6 } ?? s / v
+    }
+
+    /// Les étirements à essayer pour ce sous-titre sur cette vidéo, le plus probable d'abord. Cadence du sous-titre
+    /// connue : un seul. Inconnue : la plupart des sous-titres sont faits pour du 23,976 ou du 24 (BluRay, WEB),
+    /// quelques-uns pour du 25 (télé européenne).
+    public static func candidates(subtitleFps: Double?, videoFps: Double?) -> [Double] {
+        guard let v = videoFps.flatMap(standardFps) else { return ratios.map(\.ratio) }
+        if let s = subtitleFps, let r = ratio(subtitleFps: s, videoFps: v) { return [r] }
+        var out: [Double] = []
+        for s in [24000.0 / 1001, 24, 25] { if let r = ratio(subtitleFps: s, videoFps: v), !out.contains(r) { out.append(r) } }
+        return out
+    }
+
     public static func label(ratio: Double) -> String {
         ratios.first { abs($0.ratio - ratio) < 1e-6 }?.label ?? String(format: "× %.4f", ratio)
     }

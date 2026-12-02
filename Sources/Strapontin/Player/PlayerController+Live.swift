@@ -255,7 +255,7 @@ extension PlayerController {
         panel.allowedContentTypes = ["srt", "ass", "ssa", "vtt", "sub"].compactMap { .init(filenameExtension: $0) }
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        loadExternalSubtitle(url, title: url.deletingPathExtension().lastPathComponent)
+        loadExternalSubtitle(url, title: url.deletingPathExtension().lastPathComponent, auto: true)
     }
 }
 
@@ -295,6 +295,11 @@ extension PlayerController {
         model.onlineSubs = .searching
         Task {
             do {
+                // la cadence de la vidéo (25 i/s pour beaucoup de flux IPTV européens) : on préfère les sous-titres faits
+                // pour la même, et sinon la vitesse sera corrigée toute seule
+                let videoFps: Double? = await withCheckedContinuation { c in
+                    player.get("container-fps") { c.resume(returning: $0.flatMap(Double.init)) }
+                }
                 // l'empreinte du fichier (début + fin), pour trouver les sous-titres faits pour exactement ce fichier
                 let hash: String?
                 if let u = localFile {
@@ -314,8 +319,10 @@ extension PlayerController {
                 } else {
                     main = try await client.search(query: query, languages: langs)
                 }
-                let r = OpenSubtitlesClient.merge(main, hashed: hashed, languages: langs, videoNames: names)
+                let r = OpenSubtitlesClient.merge(main, hashed: hashed, languages: langs, videoNames: names, videoFps: videoFps)
                 model.onlineSubs = r.isEmpty ? .message("Aucun sous-titre trouvé en \(langs.joined(separator: ", ")).") : .results(Array(r.prefix(15)))
+                // le meilleur est chargé et calé tout de suite ; les autres restent à un clic
+                if let best = r.first { pickOnlineSubtitle(best.id, result: best) }
             } catch {
                 model.onlineSubs = .message("Recherche impossible : \(error.localizedDescription)")
             }
@@ -324,12 +331,16 @@ extension PlayerController {
 
     /// Télécharge le sous-titre choisi (gardé en cache) et l'affiche tout de suite.
     func pickOnlineSubtitle(_ fileId: Int) {
-        let name: String = {
-            if case .results(let list) = model.onlineSubs, let r = list.first(where: { $0.id == fileId }) {
-                return "\(r.language.uppercased()) · \(r.release)"
-            }
-            return "En ligne"
-        }()
+        var picked: SubtitleResult?
+        if case .results(let list) = model.onlineSubs { picked = list.first { $0.id == fileId } }
+        pickOnlineSubtitle(fileId, result: picked)
+    }
+
+    /// Télécharge le sous-titre (gardé en cache), l'affiche, puis le cale tout seul (vitesse, puis décalage).
+    func pickOnlineSubtitle(_ fileId: Int, result picked: SubtitleResult?) {
+        let name = picked.map { "\($0.language.uppercased()) · \($0.release)" } ?? "En ligne"
+        let fps = picked?.fps
+        let results = model.onlineSubs
         let s = AppSettings.shared
         let client = OpenSubtitlesClient(apiKey: s.effectiveOpenSubtitlesKey)
         let dir = LibraryStore.shared.cacheDir.appendingPathComponent("sous-titres", isDirectory: true)
@@ -344,8 +355,10 @@ extension PlayerController {
                     url = dir.appendingPathComponent("\(fileId)-\((name as NSString).lastPathComponent)")
                     try data.write(to: url)
                 }
-                loadExternalSubtitle(url, title: name)
-                model.onlineSubs = .idle
+                loadExternalSubtitle(url, title: name, subtitleFps: fps, auto: true)
+                // la liste reste ouverte, celui chargé coché : on peut en essayer un autre en un clic
+                if case .results = results { model.onlineSubs = results } else { model.onlineSubs = .idle }
+                model.loadedOnlineSub = fileId
             } catch {
                 model.onlineSubs = .message("Téléchargement impossible : \(error.localizedDescription)")
             }

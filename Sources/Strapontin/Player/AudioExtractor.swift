@@ -51,21 +51,24 @@ enum AudioExtractor {
     }
 
     /// Énergie de la piste audio choisie, par tranches de 10 ms, pour caler les sous-titres sur les voix. Fichier sur le
-    /// disque : tout le film (quelques dizaines de secondes). Flux réseau : seulement `windows` extraits répartis sur
-    /// la durée, pour ne pas lire tout le film. Chaque morceau : (début en secondes, énergies).
+    /// disque : tout le film (quelques dizaines de secondes). Flux réseau : seulement `windows` extraits de 40 s
+    /// répartis sur la durée, pour ne lire qu'une petite partie du flux. Chaque morceau : (début en secondes, énergies).
     static func energies(path: String, audioTrack: Int?, userAgent: String?, duration: Double, windows: Int?,
+                         progress: @escaping (Int, Int) -> Void = { _, _ in },
                          cancelled: @escaping () -> Bool = { false }) -> [(start: Double, energies: [Float])]? {
         var spans: [(start: Double, length: Double?)] = [(0, nil)]
-        if let n = windows, n > 0, duration > Double(n) * 400 {
-            let length = 300.0
+        if let n = windows, n > 0, duration > Double(n) * 120 {
+            let length = 40.0
             spans = (0..<n).map { i in
-                let centre = duration * (Double(i) + 0.5) / Double(n)
+                // de 15 % à 85 % de la durée : loin des génériques, assez écartés pour mesurer un écart de vitesse
+                let centre = duration * (0.15 + 0.7 * Double(i) / Double(max(1, n - 1)))
                 return (max(0, centre - length / 2), length)
             }
         }
         var out: [(start: Double, energies: [Float])] = []
-        for span in spans {
+        for (i, span) in spans.enumerated() {
             if cancelled() { return nil }
+            if spans.count > 1 { progress(i + 1, spans.count) }
             if let e = energies(path: path, start: span.start, length: span.length, audioTrack: audioTrack,
                                 userAgent: userAgent, cancelled: cancelled), !e.isEmpty {
                 out.append((span.start, e))
@@ -90,7 +93,7 @@ enum AudioExtractor {
             guard let mpv = HeadlessMPV(options: options) else { return nil }
             mpv.command(["loadfile", path, "replace"])
             guard mpv.wait(for: [.loaded], timeout: 30, cancelled: cancelled) == .loaded else { return nil }
-            guard mpv.wait(for: [.ended], timeout: length == nil ? 1800 : 300, cancelled: cancelled) == .ended else { return nil }
+            guard mpv.wait(for: [.ended], timeout: length == nil ? 1800 : 90, cancelled: cancelled) == .ended else { return nil }
         }   // mpv détruit ici : le fichier est complet
         guard let fh = try? FileHandle(forReadingFrom: out) else { return nil }
         defer { try? fh.close() }

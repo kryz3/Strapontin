@@ -92,6 +92,8 @@ final class PlayerModel: ObservableObject {
     @Published var onlineSubs: OnlineSubs = .idle
     /// Calage du sous-titre ajouté : décalage, vitesse, resynchro sur les voix.
     @Published var subSync: SubSync?
+    /// Le sous-titre en ligne chargé en ce moment (coché dans la liste).
+    @Published var loadedOnlineSub: Int?
     /// Décalage affiché brièvement après un réglage au clavier.
     @Published var subDelayShown: Double?
     /// Volume affiché brièvement après un réglage (↑ ↓, molette, curseur).
@@ -396,6 +398,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
         model.versions = []
         model.currentVersion = nil
         model.onlineSubs = .idle
+        model.loadedOnlineSub = nil
         resetSubtitleSync()
         if item.live == nil { Task { await loadVersions() } }
         startThumbnails(item.path)
@@ -1066,6 +1069,7 @@ final class PlayerContainerView: NSView {
             case "n": if e.modifierFlags.contains(.shift) { c.playPrevious() } else { c.playNext() }
             case "e": c.toggleEpisodes()
             case "p" where e.modifierFlags.contains(.shift): c.toggleMini()
+            case "c" where !c.isLive: c.stepSubtitle(e.modifierFlags.contains(.shift) ? -1 : 1)
             case "z" where !c.isLive: c.nudgeSubDelay(e.modifierFlags.contains(.shift) ? -1 : -0.1)
             case "x" where !c.isLive: c.nudgeSubDelay(e.modifierFlags.contains(.shift) ? 1 : 0.1)
             case "a": c.cycle("audio")

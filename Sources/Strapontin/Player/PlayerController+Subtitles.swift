@@ -4,7 +4,8 @@ import SwiftUI
 
 /// Calage du sous-titre ajouté (téléchargé chez OpenSubtitles ou choisi sur le disque).
 struct SubSync: Equatable {
-    enum Status: Equatable { case idle, analysing, done(String), failed(String) }
+    /// `analysing` : où en est l'écoute (« extrait 2/3 »).
+    enum Status: Equatable { case idle, analysing(String?), done(String), failed(String) }
     /// SRT lu par nos soins : on peut changer sa vitesse et le caler sur les voix. Sinon (ASS, VTT…), décalage seul.
     var canRetime: Bool
     /// Décalage et vitesse écrits dans la copie lue par mpv.
@@ -47,7 +48,9 @@ extension PlayerController {
 
     /// Ajoute un sous-titre et le sélectionne. Un SRT est relu et réécrit en UTF-8 dans une copie de travail : on peut
     /// ensuite changer sa vitesse ou le caler sur les voix sans toucher à l'original.
-    func loadExternalSubtitle(_ url: URL, title: String) {
+    /// `subtitleFps` : cadence annoncée par OpenSubtitles. `auto` : régler tout seul la vitesse (cadence de la vidéo
+    /// contre celle du sous-titre) puis le décalage (écoute courte des voix).
+    func loadExternalSubtitle(_ url: URL, title: String, subtitleFps: Double? = nil, auto: Bool = false) {
         resetSubtitleSync()
         let cues = (try? Data(contentsOf: url)).flatMap(SRT.decode).map(SRT.parse) ?? []
         if cues.count >= 5 {
@@ -68,6 +71,15 @@ extension PlayerController {
         }
         rememberSyncTrack()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.refreshTracks() }
+        guard auto, syncCues != nil else { return }
+        player.get("container-fps") { [weak self] v in
+            guard let self, self.syncCues != nil else { return }
+            let videoFps = v.flatMap(Double.init)
+            let candidates = SubtitleAligner.candidates(subtitleFps: subtitleFps, videoFps: videoFps)
+            // vitesse sûre (les deux cadences connues) : appliquée tout de suite, l'écoute ne cherche que le décalage
+            if candidates.count == 1, let r = candidates.first, r != 1 { self.writeSync(offset: 0, ratio: r) }
+            self.autoSyncSubtitle(ratios: candidates, videoFps: videoFps)
+        }
     }
 
     /// Le numéro de piste du sous-titre qu'on vient d'ajouter ou de recharger (celui sélectionné).
@@ -91,6 +103,23 @@ extension PlayerController {
         model.subDelayShown = total
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             if self?.model.subDelayShown == total { withAnimation(.easeOut(duration: 0.2)) { self?.model.subDelayShown = nil } }
+        }
+        activity()
+    }
+
+    /// Calage sur ce qu'on entend : à l'instant où une réplique est dite, 1 = la prochaine réplique s'affiche maintenant
+    /// (sous-titres en retard), −1 = celle d'avant (sous-titres en avance). Commande sub-step de mpv, qui règle sub-delay.
+    func stepSubtitle(_ n: Int) {
+        if model.subSync == nil { model.subSync = SubSync(canRetime: false) }
+        player.command(["sub-step", String(n)])
+        player.get("sub-delay") { [weak self] v in
+            guard let self, let d = v.flatMap(Double.init) else { return }
+            self.model.subSync?.delay = d
+            let total = self.model.subSync?.total ?? d
+            self.model.subDelayShown = total
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                if self?.model.subDelayShown == total { withAnimation(.easeOut(duration: 0.2)) { self?.model.subDelayShown = nil } }
+            }
         }
         activity()
     }
@@ -126,9 +155,11 @@ extension PlayerController {
 
     // MARK: Resynchro sur les voix
 
-    /// Analyse le son et cale le sous-titre dessus (décalage et écart d'images/s). Fichier : tout le film ; streaming :
-    /// cinq extraits de 5 minutes, pour ne pas lire tout le flux.
-    func autoSyncSubtitle() {
+    /// Analyse le son et cale le sous-titre dessus. `ratios` : les vitesses à essayer (toutes par défaut). Fichier :
+    /// tout le film ; streaming : trois extraits de 40 s, pour ne lire qu'une petite partie du flux.
+    func autoSyncSubtitle() { autoSyncSubtitle(ratios: SubtitleAligner.ratios.map(\.ratio), videoFps: nil) }
+
+    func autoSyncSubtitle(ratios: [Double], videoFps: Double?) {
         guard let cues = syncCues, index < queue.count, model.duration > 60 else {
             model.subSync?.status = .failed("Il faut que la vidéo soit chargée.")
             return
@@ -137,33 +168,51 @@ extension PlayerController {
         let remote = path.hasPrefix("http://") || path.hasPrefix("https://")
         let aid = model.audioTracks.first(where: \.selected)?.id
         let duration = model.duration
-        model.subSync?.status = .analysing
+        model.subSync?.status = .analysing(nil)
         syncTask?.cancel()
         syncTask = Task.detached(priority: .utility) { [weak self] in
             let segments = AudioExtractor.energies(path: path, audioTrack: aid,
                                                    userAgent: remote ? LiveOptions.defaultUserAgent : nil,
-                                                   duration: duration, windows: remote ? 5 : nil,
+                                                   duration: duration, windows: remote ? 3 : nil,
+                                                   progress: { i, n in
+                                                       Task { @MainActor in
+                                                           if case .analysing = self?.model.subSync?.status {
+                                                               self?.model.subSync?.status = .analysing("extrait \(i)/\(n)")
+                                                           }
+                                                       }
+                                                   },
                                                    cancelled: { Task.isCancelled })
-            let result = segments.flatMap { SubtitleAligner.align(speech: SubtitleAligner.speech(segments: $0), cues: cues) }
+            let result = segments.flatMap {
+                SubtitleAligner.align(speech: SubtitleAligner.speech(segments: $0), cues: cues, ratios: ratios)
+            }
             if Task.isCancelled { return }
-            await self?.finishAutoSync(result)
+            await self?.finishAutoSync(result, videoFps: videoFps)
         }
     }
 
-    private func finishAutoSync(_ r: SubtitleAligner.Result?) {
+    private func finishAutoSync(_ r: SubtitleAligner.Result?, videoFps: Double? = nil) {
         guard model.subSync != nil else { return }
         guard let r else {
             model.subSync?.status = .failed("Analyse impossible : son illisible, ou flux interrompu.")
             return
         }
-        guard r.score > r.unchangedScore + 0.005 else {
-            model.subSync?.status = .done("Il était déjà calé au mieux : rien changé.")
+        guard r.score > 0 else {
+            model.subSync?.status = .failed("Pas de correspondance nette entre les voix et ce sous-titre : essaie-en un autre.")
+            return
+        }
+        // déjà au mieux tel quel (vitesse d'origine, sans décalage) : on ne touche à rien de plus
+        guard r.score > r.unchangedScore + 0.005 || r.ratio != (model.subSync?.ratio ?? 1) else {
+            model.subSync?.status = .done("Il était déjà calé : rien changé.")
             return
         }
         writeSync(offset: r.offset, ratio: r.ratio)
         setSubDelay(0)
         var text = "Calé : " + SubDelayText.label(r.offset)
         if r.ratio != 1 { text += " · vitesse " + SubtitleAligner.label(ratio: r.ratio) }
+        if let v = videoFps.flatMap(SubtitleAligner.standardFps) {
+            text += " (vidéo en " + String(format: "%.3f", v).replacingOccurrences(of: ".", with: ",")
+                .replacingOccurrences(of: ",000", with: "") + " i/s)"
+        }
         model.subSync?.status = .done(text)
     }
 }

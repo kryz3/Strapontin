@@ -32,6 +32,7 @@ protocol PlayerActions: AnyObject {
     func pickOnlineSubtitle(_ fileId: Int)
     /// Calage du sous-titre : décalage à la main, vitesse (écart d'images/s), resynchro sur les voix.
     func nudgeSubDelay(_ d: Double)
+    func stepSubtitle(_ n: Int)
     func setSubRatio(_ ratio: Double)
     func autoSyncSubtitle()
     func resetSubTiming()
@@ -398,7 +399,7 @@ struct PlayerControlsView: View {
                                     currentVersion: model.currentVersion, selectVersion: actions.selectVersion,
                                     addSubtitles: actions.addSubtitleFile, online: model.onlineSubs,
                                     searchOnline: actions.searchSubtitles, pickOnline: actions.pickOnlineSubtitle,
-                                    sync: model.subSync, syncActions: actions) { t, type in actions.select(t, type: type) }
+                                    sync: model.subSync, loadedOnline: model.loadedOnlineSub, syncActions: actions) { t, type in actions.select(t, type: type) }
                     }
                     VolumeControl(volume: model.volume, muted: model.muted, set: actions.setVolume, mute: actions.toggleMute)
                     Button(action: actions.toggleMini) {
@@ -443,6 +444,7 @@ struct TracksPanel: View {
     var pickOnline: (Int) -> Void = { _ in }
     /// Calage du sous-titre (films et épisodes, pas le direct).
     var sync: SubSync?
+    var loadedOnline: Int?
     weak var syncActions: PlayerActions?
     let select: (Track?, String) -> Void
 
@@ -450,10 +452,10 @@ struct TracksPanel: View {
          selectQuality: @escaping (String) -> Void = { _ in }, versions: [VersionOption] = [], currentVersion: String? = nil,
          selectVersion: @escaping (String) -> Void = { _ in }, addSubtitles: (() -> Void)? = nil,
          online: OnlineSubs = .idle, searchOnline: (() -> Void)? = nil, pickOnline: @escaping (Int) -> Void = { _ in },
-         sync: SubSync? = nil, syncActions: PlayerActions? = nil,
+         sync: SubSync? = nil, loadedOnline: Int? = nil, syncActions: PlayerActions? = nil,
          select: @escaping (Track?, String) -> Void) {
         self.online = online; self.searchOnline = searchOnline; self.pickOnline = pickOnline
-        self.sync = sync; self.syncActions = syncActions
+        self.sync = sync; self.loadedOnline = loadedOnline; self.syncActions = syncActions
         self.audio = audio; self.subs = subs; self.qualities = qualities; self.currentQuality = currentQuality
         self.selectQuality = selectQuality; self.versions = versions; self.currentVersion = currentVersion
         self.selectVersion = selectVersion; self.addSubtitles = addSubtitles; self.select = select
@@ -538,6 +540,13 @@ struct TracksPanel: View {
             }
         }
         .buttonStyle(.borderless).padding(.horizontal, 10)
+        HStack(spacing: 10) {
+            Button("◀ Réplique d'avant") { a.stepSubtitle(-1) }
+                .help("Sous-titres en avance : au moment où la réplique est dite, affiche celle d'avant maintenant (⇧C)")
+            Button("Réplique suivante ▶") { a.stepSubtitle(1) }
+                .help("Sous-titres en retard : au moment où la réplique est dite, affiche la suivante maintenant (C)")
+        }
+        .buttonStyle(.link).font(.system(size: 11)).padding(.horizontal, 10)
         if s.canRetime {
             Menu {
                 ForEach(SubtitleAligner.ratios.indices, id: \.self) { i in
@@ -550,8 +559,11 @@ struct TracksPanel: View {
             .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 10)
             .help("Si l'écart grandit au fil du film : le sous-titre a été fait pour une vidéo à une autre cadence")
             switch s.status {
-            case .analysing:
-                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Écoute des voix…").font(.system(size: 12)) }
+            case .analysing(let step):
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Écoute des voix…" + (step.map { " " + $0 } ?? "")).font(.system(size: 12))
+                }
                     .padding(.horizontal, 10).padding(.top, 2)
             case .done(let m), .failed(let m):
                 Text(m).font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10)
@@ -578,8 +590,9 @@ struct TracksPanel: View {
             Text("EN LIGNE").font(.system(size: 10, weight: .heavy)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 8)
             ForEach(list) { r in
                 row("\(r.language.uppercased()) · " + (r.hashMatch ? "Ce fichier · " : "") + r.release + (r.hearingImpaired ? " · SME" : "") + (r.machineTranslated ? " · traduction auto" : ""),
-                    selected: false) { pickOnline(r.id) }
-                    .help("\(r.release) — \(r.downloads) téléchargements" + (r.hashMatch ? " — envoyé pour exactement ce fichier" : ""))
+                    selected: r.id == loadedOnline) { pickOnline(r.id) }
+                    .help("\(r.release) — \(r.downloads) téléchargements" + (r.hashMatch ? " — envoyé pour exactement ce fichier" : "")
+                          + (r.fps.map { " — fait pour " + String(format: "%.3f", $0).replacingOccurrences(of: ".", with: ",") + " i/s" } ?? ""))
             }
         }
     }
@@ -757,7 +770,8 @@ struct ShortcutsHelp: View {
         } else {
             r += [("↑ ↓", "Volume"), ("[ ] =", "Plus lent, plus vite, vitesse normale"), ("N / ⇧N", "Épisode suivant / précédent"),
                   ("E", "Tous les épisodes"), ("Entrée", "Passer l'intro, lancer l'épisode suivant"),
-                  ("Z / X", "Sous-titres plus tôt / plus tard de 0,1 s (⇧ : 1 s)")]
+                  ("Z / X", "Sous-titres plus tôt / plus tard de 0,1 s (⇧ : 1 s)"),
+                  ("C / ⇧C", "Caler sur la réplique qu'on entend : la suivante / celle d'avant")]
         }
         r += [("M", "Couper / remettre le son"), ("A / S", "Piste audio / sous-titres suivants"), ("F", "Plein écran"),
               ("⇧P", "Mini-lecteur"), ("I", "Informations"), ("Échap", "Fermer")]

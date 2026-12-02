@@ -13,6 +13,8 @@ public struct SubtitleResult: Identifiable, Hashable, Sendable {
     public var hashMatch: Bool = false
     /// Ressemblance du nom de release avec celui de la vidéo (voir `ReleaseSimilarity`).
     public var similarity: Double = 0
+    /// Cadence de la vidéo pour laquelle il a été fait (images/s), si l'API la donne.
+    public var fps: Double? = nil
 }
 
 public final class OpenSubtitlesClient: @unchecked Sendable {
@@ -80,12 +82,12 @@ public final class OpenSubtitlesClient: @unchecked Sendable {
 
     /// Les résultats par titre, enrichis de ceux trouvés par empreinte (marqués), puis triés.
     public static func merge(_ main: [SubtitleResult], hashed: [SubtitleResult], languages: [String],
-                             videoNames: [String] = []) -> [SubtitleResult] {
+                             videoNames: [String] = [], videoFps: Double? = nil) -> [SubtitleResult] {
         let matched = Set(hashed.filter(\.hashMatch).map(\.id))
         var all = main.map { r -> SubtitleResult in var r = r; if matched.contains(r.id) { r.hashMatch = true }; return r }
         let known = Set(all.map(\.id))
         all += hashed.filter { $0.hashMatch && !known.contains($0.id) }
-        return rank(all, languages: languages, videoNames: videoNames)
+        return rank(all, languages: languages, videoNames: videoNames, videoFps: videoFps)
     }
 
     /// Le fichier choisi : son contenu (SRT le plus souvent) et son nom.
@@ -114,13 +116,19 @@ public final class OpenSubtitlesClient: @unchecked Sendable {
                                   downloads: (a["download_count"] as? Int) ?? 0,
                                   hearingImpaired: (a["hearing_impaired"] as? Bool) ?? false,
                                   machineTranslated: ((a["machine_translated"] as? Bool) ?? false) || ((a["ai_translated"] as? Bool) ?? false),
-                                  hashMatch: (a["moviehash_match"] as? Bool) ?? hashSearch)
+                                  hashMatch: (a["moviehash_match"] as? Bool) ?? hashSearch,
+                                  fps: (a["fps"] as? Double).flatMap { $0 > 1 ? $0 : nil })
         }
     }
 
-    /// Langue préférée d'abord, puis ceux faits pour ce fichier (empreinte), puis traductions humaines, puis la release
-    /// la plus proche de celle de la vidéo, puis les plus téléchargés.
-    public static func rank(_ list: [SubtitleResult], languages: [String], videoNames: [String] = []) -> [SubtitleResult] {
+    /// Langue préférée d'abord, puis ceux faits pour ce fichier (empreinte), puis traductions humaines, puis ceux faits
+    /// pour la même cadence que la vidéo (rien à étirer), puis la release la plus proche, puis les plus téléchargés.
+    public static func rank(_ list: [SubtitleResult], languages: [String], videoNames: [String] = [],
+                            videoFps: Double? = nil) -> [SubtitleResult] {
+        func sameFps(_ r: SubtitleResult) -> Bool {
+            guard let v = videoFps, let f = r.fps else { return false }
+            return SubtitleAligner.ratio(subtitleFps: f, videoFps: v) == 1
+        }
         let scored = list.map { r -> SubtitleResult in
             var r = r
             r.similarity = ReleaseSimilarity.score(subtitle: r.release, videos: videoNames)
@@ -131,6 +139,7 @@ public final class OpenSubtitlesClient: @unchecked Sendable {
             if la != lb { return la < lb }
             if a.hashMatch != b.hashMatch { return a.hashMatch }
             if a.machineTranslated != b.machineTranslated { return !a.machineTranslated }
+            if sameFps(a) != sameFps(b) { return sameFps(a) }
             // par paliers entiers : les petites différences laissent le dernier mot aux téléchargements
             let sa = a.similarity.rounded(.down), sb = b.similarity.rounded(.down)
             if sa != sb { return sa > sb }

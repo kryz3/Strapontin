@@ -127,4 +127,29 @@ final class SubtitleSyncTests: XCTestCase {
         XCTAssertEqual(re[3], 4, accuracy: 1e-9)
         XCTAssertEqual(im[2], 0, accuracy: 1e-9)
     }
+
+    func testFramerates() {
+        let ntsc = 24000.0 / 1001
+        XCTAssertEqual(SubtitleAligner.standardFps(23.976), ntsc)
+        XCTAssertEqual(SubtitleAligner.standardFps(50), 25)
+        XCTAssertNil(SubtitleAligner.standardFps(0))
+        // sous-titre fait pour 23,976, vidéo IPTV en 25 : tout arrive 4 % plus tôt
+        XCTAssertEqual(SubtitleAligner.ratio(subtitleFps: 23.976, videoFps: 25)!, ntsc / 25, accuracy: 1e-9)
+        XCTAssertEqual(SubtitleAligner.label(ratio: SubtitleAligner.ratio(subtitleFps: 23.976, videoFps: 25)!), "23,976 → 25 i/s")
+        XCTAssertEqual(SubtitleAligner.ratio(subtitleFps: 25, videoFps: 50), 1)
+        XCTAssertEqual(SubtitleAligner.candidates(subtitleFps: 23.976, videoFps: 25).count, 1)
+        XCTAssertEqual(SubtitleAligner.candidates(subtitleFps: nil, videoFps: 25).count, 3)   // 23,976, 24 ou déjà 25
+        XCTAssertEqual(SubtitleAligner.candidates(subtitleFps: nil, videoFps: nil).count, SubtitleAligner.ratios.count)
+    }
+
+    func testRankPrefersSameFramerate() {
+        let list = [
+            SubtitleResult(id: 1, language: "fr", release: "Film", downloads: 900, hearingImpaired: false, machineTranslated: false, fps: 23.976),
+            SubtitleResult(id: 2, language: "fr", release: "Film", downloads: 10, hearingImpaired: false, machineTranslated: false, fps: 25),
+        ]
+        XCTAssertEqual(OpenSubtitlesClient.rank(list, languages: ["fr"], videoFps: 25).map(\.id), [2, 1])
+        XCTAssertEqual(OpenSubtitlesClient.rank(list, languages: ["fr"]).map(\.id), [1, 2])
+        let json = #"{"data":[{"attributes":{"language":"fr","fps":25.0,"files":[{"file_id":9}]}}]}"#
+        XCTAssertEqual(OpenSubtitlesClient.parseSearch(Data(json.utf8)).first?.fps, 25)
+    }
 }
