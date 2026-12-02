@@ -5,3 +5,4 @@ obj/
 artifacts/
 /dist/
 /third_party/
+.mono/

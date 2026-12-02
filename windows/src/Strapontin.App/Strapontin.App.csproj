@@ -1,0 +1,60 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- L'app Windows : WinUI 3 (Windows App SDK), non empaquetée, autonome (rien à installer à côté).
+       Interface écrite en C# (pas de fichiers .xaml) : elle se compile aussi hors de Windows pour vérification. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>Strapontin.App</RootNamespace>
+    <AssemblyName>Strapontin</AssemblyName>
+    <Product>Strapontin</Product>
+    <Copyright>GPL-3.0</Copyright>
+    <ApplicationIcon>Assets\Strapontin.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <!-- hors de Windows (vérification de compilation) : sans l'empaquetage du runtime, qui ne tourne que sous Windows -->
+    <WindowsAppSDKSelfContained Condition="'$(OS)' == 'Windows_NT'">true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <DisableXbfGeneration>true</DisableXbfGeneration>
+    <PublishReadyToRun>false</PublishReadyToRun>
+  </PropertyGroup>
+  <!-- hors de Windows : compilation seulement (makepri.exe et l'empaquetage du runtime sont des outils Windows) -->
+  <PropertyGroup Condition="'$(OS)' != 'Windows_NT'">
+    <AppxGeneratePriEnabled>false</AppxGeneratePriEnabled>
+    <EnableMsixTooling>false</EnableMsixTooling>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
+    <EnableMsixTooling>true</EnableMsixTooling>
+  </PropertyGroup>
+
+  <!-- Clés fournies à la compilation, jamais écrites dans le code (voir Secrets.cs et .env.example).
+       La clé OpenSubtitles arrive déjà brouillée (OPENSUBTITLES_API_KEY_X). -->
+  <ItemGroup>
+    <AssemblyMetadata Include="StrapontinTMDbKey" Value="$(TMDB_API_KEY)" Condition="'$(TMDB_API_KEY)' != ''" />
+    <AssemblyMetadata Include="StrapontinOpenSubtitlesKeyX" Value="$(OPENSUBTITLES_API_KEY_X)" Condition="'$(OPENSUBTITLES_API_KEY_X)' != ''" />
+    <AssemblyMetadata Include="StrapontinFeedRepository" Value="$(STRAPONTIN_FEED_REPOSITORY)" Condition="'$(STRAPONTIN_FEED_REPOSITORY)' != ''" />
+    <AssemblyMetadata Include="StrapontinUpdateKey" Value="$(STRAPONTIN_UPDATE_PUBLIC_KEY)" Condition="'$(STRAPONTIN_UPDATE_PUBLIC_KEY)' != ''" />
+  </ItemGroup>
+  <!-- Indexeur : copie personnelle seulement. Une compilation en CI (release publique) n'en contient jamais. -->
+  <ItemGroup Condition="'$(CI)' == '' And '$(GITHUB_ACTIONS)' == ''">
+    <AssemblyMetadata Include="StrapontinIndexerURL" Value="$(INDEXER_URL)" Condition="'$(INDEXER_URL)' != ''" />
+    <AssemblyMetadata Include="StrapontinIndexerPath" Value="$(INDEXER_API_PATH)" Condition="'$(INDEXER_API_PATH)' != ''" />
+    <AssemblyMetadata Include="StrapontinIndexerKey" Value="$(INDEXER_API_KEY)" Condition="'$(INDEXER_API_KEY)' != ''" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Strapontin.Core\Strapontin.Core.csproj" />
+    <ProjectReference Include="..\Strapontin.Mpv\Strapontin.Mpv.csproj" />
+  </ItemGroup>
+</Project>
