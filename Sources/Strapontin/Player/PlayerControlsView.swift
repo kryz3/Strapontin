@@ -589,12 +589,30 @@ struct TracksPanel: View {
         case .results(let list):
             Text("EN LIGNE").font(.system(size: 10, weight: .heavy)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 8)
             ForEach(list) { r in
-                row("\(r.language.uppercased()) · " + (r.hashMatch ? "Ce fichier · " : "") + r.release + (r.hearingImpaired ? " · SME" : "") + (r.machineTranslated ? " · traduction auto" : ""),
-                    selected: r.id == loadedOnline) { pickOnline(r.id) }
-                    .help("\(r.release) — \(r.downloads) téléchargements" + (r.hashMatch ? " — envoyé pour exactement ce fichier" : "")
-                          + (r.fps.map { " — fait pour " + String(format: "%.3f", $0).replacingOccurrences(of: ".", with: ",") + " i/s" } ?? ""))
+                row(Self.onlineLabel(r), selected: r.id == loadedOnline) { pickOnline(r.id) }
+                    .help(Self.onlineHelp(r))
             }
         }
+    }
+
+    /// « FR · Ce fichier · Film.2024.1080p… · SME » (découpé : sinon le compilateur peine à typer l'expression).
+    private static func onlineLabel(_ r: SubtitleResult) -> String {
+        var parts = [r.language.uppercased()]
+        if r.hashMatch { parts.append("Ce fichier") }
+        parts.append(r.release)
+        if r.hearingImpaired { parts.append("SME") }
+        if r.machineTranslated { parts.append("traduction auto") }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func onlineHelp(_ r: SubtitleResult) -> String {
+        var parts = [r.release, "\(r.downloads) téléchargements"]
+        if r.hashMatch { parts.append("envoyé pour exactement ce fichier") }
+        if let f = r.fps {
+            let fps = String(format: "%.3f", f).replacingOccurrences(of: ".", with: ",")
+            parts.append("fait pour \(fps) i/s")
+        }
+        return parts.joined(separator: " — ")
     }
 
     private func row(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
