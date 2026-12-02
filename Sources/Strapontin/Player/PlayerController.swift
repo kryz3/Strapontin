@@ -90,6 +90,10 @@ final class PlayerModel: ObservableObject {
     @Published var versions: [VersionOption] = []
     /// Sous-titres en ligne : recherche en cours, résultats, ou message.
     @Published var onlineSubs: OnlineSubs = .idle
+    /// Calage du sous-titre ajouté : décalage, vitesse, resynchro sur les voix.
+    @Published var subSync: SubSync?
+    /// Décalage affiché brièvement après un réglage au clavier.
+    @Published var subDelayShown: Double?
     /// Volume affiché brièvement après un réglage (↑ ↓, molette, curseur).
     @Published var volumeShown: Double?
     /// Son coupé (état de mpv).
@@ -133,6 +137,12 @@ final class PlayerController: NSObject, NSWindowDelegate {
     private var ownsWindow = false
     var queue: [PlayItem]
     var index = 0
+    /// Sous-titre ajouté (en ligne ou fichier) qu'on peut recaler : ses répliques d'origine, la copie qu'on lit,
+    /// le numéro de sa piste chez mpv et l'analyse du son en cours.
+    var syncCues: [SubtitleCue]?
+    var syncFile: URL?
+    var syncTrack: Int?
+    var syncTask: Task<Void, Never>?
     private var finishedCurrent = false
     var closing = false
     private var idleTimer: Timer?
@@ -386,6 +396,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
         model.versions = []
         model.currentVersion = nil
         model.onlineSubs = .idle
+        resetSubtitleSync()
         if item.live == nil { Task { await loadVersions() } }
         startThumbnails(item.path)
         let file = currentFile
@@ -1055,6 +1066,8 @@ final class PlayerContainerView: NSView {
             case "n": if e.modifierFlags.contains(.shift) { c.playPrevious() } else { c.playNext() }
             case "e": c.toggleEpisodes()
             case "p" where e.modifierFlags.contains(.shift): c.toggleMini()
+            case "z" where !c.isLive: c.nudgeSubDelay(e.modifierFlags.contains(.shift) ? -1 : -0.1)
+            case "x" where !c.isLive: c.nudgeSubDelay(e.modifierFlags.contains(.shift) ? 1 : 0.1)
             case "a": c.cycle("audio")
             case "s": c.cycle("sub")
             case "i": c.toggleInfo()

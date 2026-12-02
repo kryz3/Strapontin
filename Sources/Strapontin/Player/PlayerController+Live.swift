@@ -255,8 +255,7 @@ extension PlayerController {
         panel.allowedContentTypes = ["srt", "ass", "ssa", "vtt", "sub"].compactMap { .init(filenameExtension: $0) }
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        player.command(["sub-add", url.path, "select"])
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.refreshTracks() }
+        loadExternalSubtitle(url, title: url.deletingPathExtension().lastPathComponent)
     }
 }
 
@@ -281,18 +280,41 @@ extension PlayerController {
         let langs = s.onlineSubLangs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
         let client = OpenSubtitlesClient(apiKey: key, userAgent: "Strapontin v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0")")
         let title = currentTitle
-        let query = index < queue.count ? queue[index].title : ""
+        let item = index < queue.count ? queue[index] : nil
+        let query = item?.title ?? ""
+        // le nom de la release (fichier et dossier du torrent) : pour préférer les sous-titres de la même version
+        let (names, localFile, remote): ([String], URL?, URL?) = {
+            guard let p = item?.path else { return ([], nil, nil) }
+            if p.hasPrefix("http://") || p.hasPrefix("https://") {
+                return ([], nil, item?.live == nil ? URL(string: p) : nil)
+            }
+            guard FileManager.default.fileExists(atPath: p) else { return ([], nil, nil) }
+            let u = URL(fileURLWithPath: p)
+            return ([u.lastPathComponent, u.deletingLastPathComponent().lastPathComponent], u, nil)
+        }()
         model.onlineSubs = .searching
         Task {
             do {
-                let r: [SubtitleResult]
-                if let t = title, let e = t.episode {
-                    r = try await client.search(parentTmdbId: t.tmdbId, season: e.season, episode: e.episode, languages: langs)
-                } else if let t = title {
-                    r = try await client.search(tmdbId: t.tmdbId, languages: langs)
+                // l'empreinte du fichier (début + fin), pour trouver les sous-titres faits pour exactement ce fichier
+                let hash: String?
+                if let u = localFile {
+                    hash = await Task.detached(priority: .userInitiated) { OpenSubtitlesHash.hash(fileAt: u) }.value
+                } else if let u = remote {
+                    hash = await OpenSubtitlesHash.hash(remote: u, headers: ["User-Agent": LiveOptions.defaultUserAgent])
                 } else {
-                    r = try await client.search(query: query, languages: langs)
+                    hash = nil
                 }
+                var hashed: [SubtitleResult] = []
+                if let h = hash { hashed = (try? await client.search(moviehash: h, languages: langs)) ?? [] }
+                let main: [SubtitleResult]
+                if let t = title, let e = t.episode {
+                    main = try await client.search(parentTmdbId: t.tmdbId, season: e.season, episode: e.episode, languages: langs)
+                } else if let t = title {
+                    main = try await client.search(tmdbId: t.tmdbId, languages: langs)
+                } else {
+                    main = try await client.search(query: query, languages: langs)
+                }
+                let r = OpenSubtitlesClient.merge(main, hashed: hashed, languages: langs, videoNames: names)
                 model.onlineSubs = r.isEmpty ? .message("Aucun sous-titre trouvé en \(langs.joined(separator: ", ")).") : .results(Array(r.prefix(15)))
             } catch {
                 model.onlineSubs = .message("Recherche impossible : \(error.localizedDescription)")
@@ -302,6 +324,12 @@ extension PlayerController {
 
     /// Télécharge le sous-titre choisi (gardé en cache) et l'affiche tout de suite.
     func pickOnlineSubtitle(_ fileId: Int) {
+        let name: String = {
+            if case .results(let list) = model.onlineSubs, let r = list.first(where: { $0.id == fileId }) {
+                return "\(r.language.uppercased()) · \(r.release)"
+            }
+            return "En ligne"
+        }()
         let s = AppSettings.shared
         let client = OpenSubtitlesClient(apiKey: s.effectiveOpenSubtitlesKey)
         let dir = LibraryStore.shared.cacheDir.appendingPathComponent("sous-titres", isDirectory: true)
@@ -316,9 +344,7 @@ extension PlayerController {
                     url = dir.appendingPathComponent("\(fileId)-\((name as NSString).lastPathComponent)")
                     try data.write(to: url)
                 }
-                player.command(["sub-add", url.path, "select"])
-                try? await Task.sleep(for: .milliseconds(400))
-                refreshTracks()
+                loadExternalSubtitle(url, title: name)
                 model.onlineSubs = .idle
             } catch {
                 model.onlineSubs = .message("Téléchargement impossible : \(error.localizedDescription)")

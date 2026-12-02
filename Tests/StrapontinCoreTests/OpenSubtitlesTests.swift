@@ -27,3 +27,104 @@ final class ScrambleTests: XCTestCase {
         XCTAssertFalse(scrambled.contains("factice"))
     }
 }
+
+final class SubtitleSyncTests: XCTestCase {
+    func testHash() {
+        // que des zéros : l'empreinte vaut la taille
+        let zero = Data(count: OpenSubtitlesHash.chunk)
+        XCTAssertEqual(OpenSubtitlesHash.hash(size: 200_000, head: zero, tail: zero), String(format: "%016llx", UInt64(200_000)))
+        // un mot à 1 au début, un mot à 2 à la fin (petit-boutiste)
+        var head = zero, tail = zero
+        head[0] = 1; tail[8] = 2
+        XCTAssertEqual(OpenSubtitlesHash.hash(size: 200_000, head: head, tail: tail), String(format: "%016llx", UInt64(200_003)))
+        // débordement ignoré
+        let ff = Data(repeating: 0xFF, count: 8) + Data(count: OpenSubtitlesHash.chunk - 8)
+        XCTAssertEqual(OpenSubtitlesHash.hash(size: 1, head: ff, tail: zero), "0000000000000000")
+    }
+
+    func testHashFile() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("hash-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var d = Data(count: 300_000)
+        d[0] = 5
+        d[300_000 - 8] = 7
+        try d.write(to: url)
+        XCTAssertEqual(OpenSubtitlesHash.hash(fileAt: url), String(format: "%016llx", UInt64(300_012)))
+    }
+
+    func testReleaseSimilarity() {
+        let video = "Dune.Part.Two.2024.1080p.BluRay.x264-SPARKS.mkv"
+        let same = ReleaseSimilarity.score(subtitle: "Dune.Part.Two.2024.1080p.BluRay.x264-SPARKS", video: video)
+        let web = ReleaseSimilarity.score(subtitle: "Dune.Part.Two.2024.1080p.WEB-DL.DDP5.1.H.264-FLUX", video: video)
+        let extended = ReleaseSimilarity.score(subtitle: "Dune.Part.Two.2024.EXTENDED.1080p.BluRay.x264-OTHER", video: video)
+        XCTAssertGreaterThan(same, web)
+        XCTAssertGreaterThan(same, extended)
+        XCTAssertGreaterThan(web, extended)
+        XCTAssertEqual(ReleaseSimilarity.score(subtitle: "Dune", video: ""), 0)
+    }
+
+    func testMergeAndRank() {
+        let main = [
+            SubtitleResult(id: 1, language: "fr", release: "Film.2024.WEB-DL-AAA", downloads: 5000, hearingImpaired: false, machineTranslated: false),
+            SubtitleResult(id: 2, language: "fr", release: "Film.2024.BluRay-BBB", downloads: 100, hearingImpaired: false, machineTranslated: false),
+        ]
+        let hashed = [SubtitleResult(id: 3, language: "fr", release: "Film.2024.HDTV-CCC", downloads: 3, hearingImpaired: false,
+                                     machineTranslated: false, hashMatch: true)]
+        let r = OpenSubtitlesClient.merge(main, hashed: hashed, languages: ["fr"], videoNames: ["Film.2024.1080p.BluRay.x264-BBB.mkv"])
+        XCTAssertEqual(r.map(\.id), [3, 2, 1])   // empreinte, puis même release, puis le plus téléchargé
+    }
+
+    func testSRTRoundTripAndRetime() {
+        let text = "\u{FEFF}1\r\n00:00:01,500 --> 00:00:03,000\r\nBonjour\r\n\r\n2\r\n00:01:00,000 --> 00:01:02,250\r\nLigne 1\r\nLigne 2\r\n"
+        let cues = SRT.parse(SRT.decode(Data(text.utf8))!)
+        XCTAssertEqual(cues, [SubtitleCue(start: 1.5, end: 3, text: "Bonjour"), SubtitleCue(start: 60, end: 62.25, text: "Ligne 1\nLigne 2")])
+        XCTAssertEqual(SRT.parse(SRT.write(cues)), cues)
+        let moved = SRT.retime(cues, offset: -2, ratio: 2)
+        XCTAssertEqual(moved.map(\.start), [1, 118])
+        XCTAssertEqual(SRT.retime(cues, offset: -10, ratio: 1).count, 1)   // la première passe avant 0 : retirée
+        XCTAssertEqual(SRT.decode(Data([0x43, 0x61, 0x66, 0xE9])), "Café")  // Windows-1252
+    }
+
+    /// Un faux film : des voix à des moments réguliers-irréguliers ; le sous-titre est fait pour une version à 25 i/s
+    /// (tout est 4 % plus court) et décalé de 7 s. L'aligneur doit retrouver les deux.
+    func testAlignerFindsOffsetAndFramerate() {
+        var cuesVideo: [SubtitleCue] = []
+        var t = 5.0, k = 0
+        while t < 1500 {
+            let len = 1.0 + Double((k * 7) % 5) * 0.6
+            cuesVideo.append(SubtitleCue(start: t, end: t + len, text: ""))
+            t += len + 1.5 + Double((k * 13) % 7) * 0.9
+            k += 1
+        }
+        // le son : énergie forte pendant les répliques, bruit faible ailleurs
+        let frames = Int(1600 * SubtitleAligner.rate)
+        var energies = [Float](repeating: 1e-6, count: frames)
+        for c in cuesVideo { for i in Int(c.start * 100)..<Int(c.end * 100) { energies[i] = 1e-2 } }
+        let speech = SubtitleAligner.speech(segments: [(0, energies)])
+
+        let ratio = 25 / (24000.0 / 1001)
+        // sous-titre d'origine : t_vidéo = t_sub × ratio + 7  →  t_sub = (t_vidéo − 7) / ratio
+        let cuesSub = cuesVideo.map { SubtitleCue(start: ($0.start - 7) / ratio, end: ($0.end - 7) / ratio, text: "") }
+            .filter { $0.start > 0 }
+        let r = SubtitleAligner.align(speech: speech, cues: cuesSub)
+        XCTAssertNotNil(r)
+        XCTAssertEqual(r!.ratio, ratio, accuracy: 1e-9)
+        XCTAssertEqual(r!.offset, 7, accuracy: 0.1)
+        XCTAssertGreaterThan(r!.score, r!.unchangedScore)
+
+        // extraits seulement (comme en streaming) : même résultat
+        let parts = [(200.0, Array(energies[20000..<50000])), (900.0, Array(energies[90000..<120000]))]
+        let r2 = SubtitleAligner.align(speech: SubtitleAligner.speech(segments: parts), cues: cuesSub)
+        XCTAssertEqual(r2!.ratio, ratio, accuracy: 1e-9)
+        XCTAssertEqual(r2!.offset, 7, accuracy: 0.1)
+    }
+
+    func testFFTRoundTrip() {
+        var re: [Double] = [1, 2, 3, 4, 0, 0, 0, 0], im = [Double](repeating: 0, count: 8)
+        FFT.transform(&re, &im, inverse: false)
+        XCTAssertEqual(re[0], 10, accuracy: 1e-9)
+        FFT.transform(&re, &im, inverse: true)
+        XCTAssertEqual(re[3], 4, accuracy: 1e-9)
+        XCTAssertEqual(im[2], 0, accuracy: 1e-9)
+    }
+}
