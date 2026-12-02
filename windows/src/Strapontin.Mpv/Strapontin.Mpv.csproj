@@ -5,4 +5,7 @@
     <RootNamespace>Strapontin.Mpv</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Strapontin.Core\Strapontin.Core.csproj" />
+  </ItemGroup>
 </Project>
