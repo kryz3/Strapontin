@@ -22,5 +22,5 @@ $out = Join-Path $env:RUNNER_TEMP essai-ui.txt
 $p = Start-Process $Exe -ArgumentList '--essai', (Resolve-Path ci/essai-ui.txt) -PassThru -RedirectStandardOutput $out
 if (-not $p.WaitForExit(300000)) { $p.Kill(); Write-Host "::warning::la copie d'essai ne s'est pas arrêtée à temps" }
 Get-Content $out -ErrorAction SilentlyContinue
-Get-Content "$home_/Logs/essai.log" -ErrorAction SilentlyContinue | Select-Object -Last 80
+Get-Content "$home_/Logs/essai.log" -ErrorAction SilentlyContinue | Select-Object -First 60; "…"; Get-Content "$home_/Logs/essai.log" -ErrorAction SilentlyContinue | Select-Object -Last 60
 Write-Host "code de sortie : $($p.ExitCode)"

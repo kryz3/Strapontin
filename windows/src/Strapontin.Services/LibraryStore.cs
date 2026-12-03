@@ -190,6 +190,7 @@ public sealed class LibraryStore : Observable
                 if (files[i].MatchState == MatchState.NotFound) Mutate(i, f => f.MatchState = MatchState.Pending);
         if (IsScanning) { scanAgain = true; return; }
         IsScanning = true;
+        Essai.Say($"scan lancé ({Settings.Folders.Count} dossiers, {files.Count} fichiers connus)");
         _ = RunScan(Settings.Folders.ToList());
     }
 
@@ -203,10 +204,12 @@ public sealed class LibraryStore : Observable
                 Status = $"Scan de {Path.GetFileName(folder.TrimEnd('\\', '/'))}…";
                 var found = await Task.Run(() => LibraryScanner.Scan(folder));
                 await UiThread.Switch();
+                Essai.Say($"scan {folder} : {(found == null ? "inaccessible" : $"{found.Count} vidéos")}");
                 if (found == null) continue;   // dossier inaccessible : on ne touche à rien
                 var (merged, c) = LibraryScanner.Merge(files, folder, found);
                 if (c) { files = merged; changed = true; }
             }
+            Essai.Say($"scan terminé : {files.Count} fichiers");
             if (changed)
             {
                 PruneMedia();
