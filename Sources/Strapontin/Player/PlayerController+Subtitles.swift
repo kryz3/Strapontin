@@ -49,7 +49,7 @@ extension PlayerController {
     /// Ajoute un sous-titre et le sélectionne. Un SRT est relu et réécrit en UTF-8 dans une copie de travail : on peut
     /// ensuite changer sa vitesse ou le caler sur les voix sans toucher à l'original.
     /// `subtitleFps` : cadence annoncée par OpenSubtitles. `auto` : régler tout seul la vitesse (cadence de la vidéo
-    /// contre celle du sous-titre) puis le décalage (écoute courte des voix).
+    /// contre celle du sous-titre, et durée), sans écoute des voix.
     func loadExternalSubtitle(_ url: URL, title: String, subtitleFps: Double? = nil, auto: Bool = false) {
         resetSubtitleSync()
         let cues = (try? Data(contentsOf: url)).flatMap(SRT.decode).map(SRT.parse) ?? []
@@ -77,10 +77,17 @@ extension PlayerController {
             // cadences, puis durée : la dernière réplique doit tomber avant la fin de la vidéo
             let candidates = SubtitleAligner.plausible(SubtitleAligner.candidates(subtitleFps: subtitleFps, videoFps: videoFps),
                                                        cues: cues, videoDuration: self.model.duration)
-            // vitesse d'origine exclue (cadences, ou durée) : la plus probable est appliquée tout de suite, sans attendre
-            // l'écoute, qui ne fait ensuite qu'affiner
-            if !candidates.contains(1), let r = candidates.first { self.writeSync(offset: 0, ratio: r) }
-            self.autoSyncSubtitle(ratios: candidates, videoFps: videoFps)
+            // vitesse d'origine exclue (cadences, ou durée) : la plus probable est appliquée tout de suite. Rien d'autre :
+            // sur de vrais flux IPTV, la vitesse suffit, et l'écoute automatique dérangeait un calage déjà juste.
+            // L'écoute reste à la main (« Caler sur les voix »).
+            guard !candidates.contains(1), let r = candidates.first else { return }
+            self.writeSync(offset: 0, ratio: r)
+            var text = "Vitesse ajustée : " + SubtitleAligner.label(ratio: r)
+            if let v = videoFps.flatMap(SubtitleAligner.standardFps) {
+                text += " (vidéo en " + String(format: "%.3f", v).replacingOccurrences(of: ".", with: ",")
+                    .replacingOccurrences(of: ",000", with: "") + " i/s)"
+            }
+            self.model.subSync?.status = .done(text)
         }
     }
 
