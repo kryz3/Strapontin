@@ -275,7 +275,8 @@ extension PlayerController {
     func searchSubtitles() {
         let first = AppSettings.shared.onlineSubLangs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
             .first { !$0.isEmpty } ?? "fr"
-        let lang = currentTitle?.mediaKey.flatMap(OnlineSubtitlePref.get) ?? first
+        var lang = first
+        if let k = currentTitle?.mediaKey, let saved = OnlineSubtitlePref.get(k) { lang = saved }
         searchSubtitles(languages: [lang], autoPick: true)
     }
 
