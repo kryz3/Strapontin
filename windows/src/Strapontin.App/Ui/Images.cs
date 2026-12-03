@@ -71,6 +71,7 @@ static class Images
                     req.Headers.TryAddWithoutValidation("User-Agent", LiveOptions.DefaultUserAgent);
                 using var resp = await http.SendAsync(req).ConfigureAwait(false);
                 data = resp.IsSuccessStatusCode ? await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false) : null;
+                if (data == null) Trace(key, $"HTTP {(int)resp.StatusCode}");
             }
             else
             {
@@ -80,9 +81,10 @@ static class Images
             if (data is { Length: > 0 })
             {
                 img = await Img.FromBytes(data, decodeWidth);
+                if (img == null) Trace(key, $"décodage impossible ({data.Length} octets)");
             }
         }
-        catch (Exception) { await UiThread.Switch(); }
+        catch (Exception e) { await UiThread.Switch(); Trace(key, $"{e.GetType().Name} {e.Message}"); }
         inflight.Remove(key);
         if (img == null) { missing.Add(key); return null; }
         cache[key] = (img, ++clock);
@@ -92,6 +94,15 @@ static class Images
                 cache.Remove(old);
         }
         return img;
+    }
+
+    /// Copie d'essai : les premières images ratées, dans le journal (sans l'adresse complète des logos).
+    static int traced;
+    static void Trace(string key, string why)
+    {
+        if (!Essai.Enabled || traced++ >= 6) return;
+        var where = key.StartsWith("http", StringComparison.Ordinal) ? new Uri(key).Host + new Uri(key).AbsolutePath : Path.GetFileName(key);
+        Essai.Say($"image ratée {where} : {why}");
     }
 
     /// Une image qui apparaît en fondu quand elle arrive ; vide en attendant (le fond de la carte se voit).

@@ -106,8 +106,8 @@ sealed class PlayerControls : UserControl
                 GradientStops =
                 {
                     new GradientStop { Color = Windows.UI.Color.FromArgb(140, 0, 0, 0), Offset = 0 },
-                    new GradientStop { Color = Colors.Transparent, Offset = 0.22 },
-                    new GradientStop { Color = Colors.Transparent, Offset = 0.55 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0, 0, 0, 0), Offset = 0.22 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0, 0, 0, 0), Offset = 0.55 },
                     new GradientStop { Color = Windows.UI.Color.FromArgb(204, 0, 0, 0), Offset = 1 },
                 },
             },

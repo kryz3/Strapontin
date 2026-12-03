@@ -10,16 +10,12 @@ static partial class Pages
     public static FrameworkElement ForYou() => Todo("Pour toi");
     public static FrameworkElement Live() => Todo("En direct");
     public static FrameworkElement Genre(MediaKind k, int id) => Todo("Genre");
-    public static FrameworkElement Episode(int t, int s, int e) => Todo("Épisode");
-    public static FrameworkElement Fiche(MediaKind k, int id) => Todo("Fiche");
-    public static FrameworkElement Person(int id) => Todo("Personne");
     public static FrameworkElement Tracker() => Todo("Indexeur");
     public static FrameworkElement LiveGroup(string g) => Todo("Groupe");
     public static FrameworkElement VodDetail(string id) => Todo("VOD");
     public static FrameworkElement History() => Todo("Historique");
     public static FrameworkElement Storage() => Todo("Stockage");
     public static FrameworkElement Settings(string? section) => Todo("Réglages");
-    public static FrameworkElement Detail(string id) => Todo("Fiche");
 }
 
 static class PersonLink

@@ -21,6 +21,8 @@ static class EssaiScript
         string[] lines;
         try { lines = await File.ReadAllLinesAsync(path); }
         catch (IOException e) { Essai.Say($"script illisible : {e.Message}"); return; }
+        // taille d'une fenêtre ordinaire (la fenêtre s'ouvre sinon à sa taille minimale sur la CI)
+        window.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(40, 40, 1280, 800));
         await Task.Delay(1500);
         foreach (var raw in lines)
         {

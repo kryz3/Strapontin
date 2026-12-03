@@ -41,6 +41,13 @@ public sealed partial class App : Application, IXamlMetadataProvider
         AppHooks.PrefetchImage = Ui.Images.Prefetch;
         LibraryStore.Shared.ArtworkChanged += Ui.Images.Forget;
         window.Activate();
+        // comme sur Mac : les services démarrent une fois la fenêtre ouverte
+        TMDbCache.Shared.SetDirectory(AppPaths.Cache("TMDb"));
+        IPTVStore.Shared.Start();
+        LibraryStore.Shared.Start();
+        DownloadsModel.Shared.Start();
+        MyPrefs.Shared.MigrateIfNeeded();
+        TrackerModel.Shared.Start();
         // copie d'essai pilotée par un script (CI)
         var es = Array.IndexOf(args, "--essai");
         if (Essai.Enabled && es >= 0 && es + 1 < args.Length) _ = EssaiScript.Run(args[es + 1], window);

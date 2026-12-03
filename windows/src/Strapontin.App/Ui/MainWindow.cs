@@ -146,7 +146,7 @@ sealed class MainWindow : Window
             {
                 new GradientStop { Color = Color.FromArgb(178, 0, 0, 0), Offset = 0 },
                 new GradientStop { Color = Color.FromArgb(89, 0, 0, 0), Offset = 0.5 },
-                new GradientStop { Color = Colors.Transparent, Offset = 1 },
+                new GradientStop { Color = Color.FromArgb(0, 0, 0, 0), Offset = 1 },
             },
         },
     };

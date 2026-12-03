@@ -37,7 +37,7 @@ static partial class KCards
             StartPoint = new(0.5, 0), EndPoint = new(0.5, 1),
             GradientStops =
             {
-                new GradientStop { Color = Colors.Transparent, Offset = from },
+                new GradientStop { Color = Color.FromArgb(0, 0, 0, 0), Offset = from },
                 new GradientStop { Color = Color.FromArgb((byte)(255 * opacity), 0, 0, 0), Offset = 1 },
             },
         },
@@ -55,7 +55,7 @@ static partial class KCards
                 GradientStops =
                 {
                     new GradientStop { Color = Color.FromArgb(46, 255, 255, 255), Offset = 0 },
-                    new GradientStop { Color = Colors.Transparent, Offset = 1 },
+                    new GradientStop { Color = Color.FromArgb(0, 0, 0, 0), Offset = 1 },
                 },
             },
         };
