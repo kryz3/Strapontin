@@ -224,18 +224,22 @@ static class Img
         try
         {
             using var s = new Windows.Storage.Streams.InMemoryRandomAccessStream();
-            using (var w = new Windows.Storage.Streams.DataWriter(s.GetOutputStreamAt(0)))
-            {
-                w.WriteBytes(data);
-                await w.StoreAsync();
-            }
+            await s.WriteAsync(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(data));
+            await s.FlushAsync();
+            s.Seek(0);
             var bmp = new BitmapImage();
             if (decodeWidth > 0) bmp.DecodePixelWidth = decodeWidth;
             await bmp.SetSourceAsync(s);
             return bmp;
         }
-        catch (Exception) { return null; }
+        catch (Exception e)
+        {
+            if (Essai.Enabled && decodeFailures++ < 3) Essai.Say($"décodage d'image : {e.GetType().Name} {e.Message}");
+            return null;
+        }
     }
+
+    static int decodeFailures;
 }
 
 /// Lien entre un modèle observé et un morceau d'interface : `apply` est rappelé (sur le fil de l'interface)
@@ -251,7 +255,8 @@ static class Bind
         var queued = false;
         void Changed(object? _, PropertyChangedEventArgs e)
         {
-            if (set != null && e.PropertyName != null && !set.Contains(e.PropertyName)) return;
+            // un nom vide veut dire « tout a changé » (convention INotifyPropertyChanged)
+            if (set != null && !string.IsNullOrEmpty(e.PropertyName) && !set.Contains(e.PropertyName)) return;
             if (queued) return;
             queued = true;
             // regroupées : plusieurs changements d'un coup ne redessinent qu'une fois

@@ -6,10 +6,7 @@ namespace Strapontin.App.Ui;
 static partial class Pages
 {
     static FrameworkElement Todo(string name) => KCards.Unavailable(name, Icons.Warning, "Cette page arrive.").Pad(0, 160, 0, 0);
-    public static FrameworkElement Live() => Todo("En direct");
     public static FrameworkElement Tracker() => Todo("Indexeur");
-    public static FrameworkElement LiveGroup(string g) => Todo("Groupe");
-    public static FrameworkElement VodDetail(string id) => Todo("VOD");
     public static FrameworkElement History() => Todo("Historique");
     public static FrameworkElement Storage() => Todo("Stockage");
     public static FrameworkElement Settings(string? section) => Todo("Réglages");

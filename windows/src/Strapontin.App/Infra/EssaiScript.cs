@@ -22,7 +22,8 @@ static class EssaiScript
         try { lines = await File.ReadAllLinesAsync(path); }
         catch (IOException e) { Essai.Say($"script illisible : {e.Message}"); return; }
         // taille d'une fenêtre ordinaire (la fenêtre s'ouvre sinon à sa taille minimale sur la CI)
-        window.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(40, 40, 1280, 800));
+        var (sw, sh) = (GetSystemMetrics(0), GetSystemMetrics(1));
+        window.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(0, 0, Math.Min(1280, sw), Math.Min(800, sh - 40)));
         await Task.Delay(1500);
         foreach (var raw in lines)
         {
@@ -55,7 +56,9 @@ static class EssaiScript
             case "scroll": Scroll(window, double.TryParse(arg, System.Globalization.CultureInfo.InvariantCulture, out var dy) ? dy : 0); break;
             case "attendre" when arg == "bibliotheque":
                 for (var n = 0; n < 240 && (LibraryStore.Shared.IsScanning || LibraryStore.Shared.Status.Length > 0); n++) await Task.Delay(500);
-                Essai.Say($"bibliothèque : {LibraryStore.Shared.Items.Count} titres, {LibraryStore.Shared.Items.Count(x => x.Media != null)} identifiés");
+                Essai.Say($"bibliothèque : {LibraryStore.Shared.Items.Count} titres, {LibraryStore.Shared.Items.Count(x => x.Media != null)} identifiés, {LibraryStore.Shared.Files.Count} fichiers");
+                foreach (var f in AppSettings.Shared.Folders) Essai.Say($"dossier {(Directory.Exists(f) ? "présent" : "ABSENT")} : {Path.GetFileName(f)}");
+                if (LibraryStore.Shared.LastError is { Length: > 0 } le) Essai.Say($"erreur : {le}");
                 break;
             case "attendre":
                 await Task.Delay(TimeSpan.FromSeconds(double.TryParse(arg, System.Globalization.CultureInfo.InvariantCulture, out var s) ? s : 1));

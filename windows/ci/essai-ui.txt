@@ -56,6 +56,10 @@ open:genre:movie:878
 attendre:5
 snap:captures/18-genre.png
 back
+tab:direct
+attendre:2
+snap:captures/19-direct.png
+tab:home
 attendre:2
 lire:The.Bear.S01E01.1080p.mkv
 attendre:6

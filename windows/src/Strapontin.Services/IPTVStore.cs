@@ -771,6 +771,9 @@ public sealed class IPTVStore : Observable
 
     readonly Dictionary<string, DateTime> epgAsked = [];
 
+    /// Le serveur a déjà donné un programme court pour cette chaîne (même vide).
+    public bool HasShortEPG(IPTVEntry e) => shortEPG.ContainsKey(e.Id);
+
     /// Programme court d'une chaîne affichée (en tête d'« En direct », dans le lecteur) : une requête, gardée 15 min.
     public async Task LoadShortEPG(IPTVEntry e)
     {
