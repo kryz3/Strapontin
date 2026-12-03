@@ -164,6 +164,9 @@ static class K
         };
         b.Resources["ButtonBackgroundPointerOver"] = Theme.White(0.06);
         b.Resources["ButtonBackgroundPressed"] = Theme.White(0.1);
+        // désactivé : pas de fond gris de bouton système, le contenu dit lui-même son état
+        b.Resources["ButtonBackgroundDisabled"] = new SolidColorBrush(Colors.Transparent);
+        b.Resources["ButtonBorderBrushDisabled"] = new SolidColorBrush(Colors.Transparent);
         b.Click += (_, _) => action();
         return b;
     }

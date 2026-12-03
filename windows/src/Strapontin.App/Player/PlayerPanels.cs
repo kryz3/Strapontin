@@ -351,6 +351,7 @@ sealed class EpisodesPanel : UserControl
             else if (status is EpisodeStatus.Available) series.DownloadEpisode(shown, n);
         });
         button.AllowFocusOnInteraction = false;
+        button.HorizontalAlignment = HorizontalAlignment.Stretch;   // toute la largeur du panneau, même texte court
         button.IsEnabled = file != null || stream != null || status is EpisodeStatus.Available;
         // clic droit : lire depuis une source précise
         var titleText = series.Media?.Title ?? "";
