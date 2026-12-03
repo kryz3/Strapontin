@@ -260,7 +260,12 @@ static class Bind
             if (queued) return;
             queued = true;
             // regroupées : plusieurs changements d'un coup ne redessinent qu'une fois
-            element.DispatcherQueue.TryEnqueue(() => { queued = false; apply(); });
+            // une vue qui échoue à se mettre à jour est notée (Logs\crash.log) ; elle n'arrête pas l'app
+            element.DispatcherQueue.TryEnqueue(() =>
+            {
+                queued = false;
+                try { apply(); } catch (Exception ex) { CrashLog.Write("mise à jour de vue", ex); }
+            });
         }
         var attached = false;
         void Attach() { if (attached) return; attached = true; source.PropertyChanged += Changed; if (now) apply(); }

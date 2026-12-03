@@ -144,12 +144,13 @@ static partial class Pages
     {
         if (items.Count == 0) return new Grid { Height = 90 };
         var root = new Grid { Height = 560 };
-        var pictures = new List<Image>();
+        // les calques eux-mêmes (Image.Parent n'est pas fiable avant l'entrée dans l'arbre visuel)
+        var layers = new List<UIElement>();
         foreach (var it in items)
         {
             var img = Images.View(Images.Backdrop(it.Media), Stretch.UniformToFill, 1920);
             var holder = new Grid { Opacity = 0, Children = { img } }.Fades(1000);
-            pictures.Add(img);
+            layers.Add(holder);
             root.Children.Add(holder);
         }
         root.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle
@@ -185,7 +186,7 @@ static partial class Pages
         void Show(int i)
         {
             index = (i + items.Count) % items.Count;
-            for (var k = 0; k < items.Count; k++) ((UIElement)pictures[k].Parent).Opacity = k == index ? 1 : 0;
+            for (var k = 0; k < items.Count; k++) layers[k].Opacity = k == index ? 1 : 0;
             var item = items[index];
             var overview = item.Media?.Overview is { Length: > 0 } o ? K.Text(o, 14, null, Theme.White(0.85), lines: 3).Size(520) : null;
             if (overview != null) overview.HorizontalAlignment = HorizontalAlignment.Left;

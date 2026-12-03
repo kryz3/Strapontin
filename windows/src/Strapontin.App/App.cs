@@ -68,6 +68,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
             return;
         }
         UiThread.Context = SynchronizationContext.Current;
+        UiThread.Failed = e => CrashLog.Write("fil de l'interface", e);
         Player.PlayerHost.Install((s, h) => new Player.PlayerControls(s, h));
         window = new Ui.MainWindow();
         AppWindows.Main = window;

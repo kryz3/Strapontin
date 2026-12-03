@@ -9,10 +9,18 @@ public static class UiThread
 
     public static bool IsCurrent => Context == null || SynchronizationContext.Current == Context;
 
+    /// Ce qu'on fait d'une exception levée par une action postée ici (l'app la note au lieu de s'arrêter). Sans
+    /// gestionnaire (tests), elle remonte comme avant.
+    public static Action<Exception>? Failed { get; set; }
+
     public static void Post(Action a)
     {
         if (Context == null) { a(); return; }
-        Context.Post(_ => a(), null);
+        Context.Post(_ =>
+        {
+            try { a(); }
+            catch (Exception e) when (Failed != null) { Failed(e); }
+        }, null);
     }
 
     /// Sur le fil de l'interface : tout de suite si on y est déjà.

@@ -182,7 +182,7 @@ public sealed class IntroAnalyzer
     {
         var id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{f.Path}|{f.Size}|{languages}|{AudioExtractor.Version}"))[..16]);
         var path = Path.Combine(dir, id + ".empreinte");
-        try
+        if (File.Exists(path)) try
         {
             using var rd = new BinaryReader(File.OpenRead(path));
             var duration = rd.ReadDouble();
