@@ -71,6 +71,9 @@ static class Shell
         finally { open = null; }
     }
 
+    /// Ferme la boîte ouverte (un lien dans la boîte mène ailleurs).
+    public static void CloseDialog() => open?.Hide();
+
     public static Style AccentStyle() => (Style)Application.Current.Resources["AccentButtonStyle"];
 
     // MARK: confirmations communes

@@ -37,3 +37,10 @@ public static class EpisodeLink
         return (id, season, e);
     }
 }
+
+/// La page d'une personne (acteur, réalisateur) : « person:2037 ».
+public static class PersonLink
+{
+    public static int? Parse(string s) => s.StartsWith("person:", StringComparison.Ordinal) && int.TryParse(s[7..], out var id) ? id : null;
+    public static string Value(int id) => $"person:{id}";
+}

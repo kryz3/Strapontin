@@ -239,6 +239,9 @@ public sealed class TrackerModel : Observable
     public bool IsSendingSeason(string mediaKey, int season) => sending.Values.Any(s => s.MediaKey == mediaKey && s.Info.Season == season);
 
     /// Déjà chez le moteur ? D'après l'empreinte quand on l'a : un téléchargement annulé peut être repris.
+    /// Versions envoyées pendant cette session (coche verte à la place du bouton dans les tableaux).
+    public IReadOnlySet<string> Sent => sent;
+
     public bool IsSent(RankedRelease r)
     {
         if (sending.ContainsKey(r.Id)) return true;
@@ -290,6 +293,7 @@ public sealed class TrackerModel : Observable
         await UiThread.Switch();
         await Send(payload, item.ReleaseName, media ?? follow?.AsMedia(), info.Season, info.Episode, info.EpisodeEnd, item.InfoHash, dest, engine);
         sent.Add(item.Id);
+        Raise(nameof(Sent));
     }
 
     /// Envoi au moteur + historique. L'empreinte vient de l'indexeur, sinon du .torrent lui-même :

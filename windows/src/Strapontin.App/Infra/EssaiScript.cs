@@ -13,7 +13,7 @@ namespace Strapontin.App;
 ///   tab:home|movies|shows|foryou|maliste|downloads|search|direct · open:<page> · back · search:<texte>
 ///   scroll:<pixels> · attendre:<secondes> · attendre:bibliotheque · snap:<fichier.png> · ecran:<fichier.png>
 ///   lire:<nom de fichier> · reprendre:<nom de fichier> · player:<commande d'essai du lecteur> · player-snap:<fichier.png>
-///   bienvenue · quitter
+///   bienvenue · fermer (la boîte de dialogue ouverte) · quitter
 static class EssaiScript
 {
     public static async Task Run(string path, Window window)
@@ -73,6 +73,7 @@ static class EssaiScript
             case "player": PlayerSession.Current?.Trial(arg); break;
             case "player-snap": PlayerSession.Current?.Host.Snapshot(arg); break;
             case "bienvenue": nav.GoTo("welcome"); break;
+            case "fermer": Shell.CloseDialog(); break;
             case "quitter": Application.Current.Exit(); break;
             default: Essai.Say($"commande inconnue : {verb}"); break;
         }

@@ -24,7 +24,7 @@ public static class Secrets
 
     /// Dépôt GitHub des releases (« propriétaire/nom ») ; absent = mises à jour intégrées éteintes.
     public static string? FeedRepository => M("StrapontinFeedRepository");
-    /// Clé publique Ed25519 (base64) qui signe les mises à jour.
+    /// Clé publique ECDSA P-256 (SubjectPublicKeyInfo, base64) qui signe les mises à jour (voir UpdateFeed).
     public static string? UpdatePublicKey => M("StrapontinUpdateKey");
 
     /// Indexeur de la copie personnelle (jamais dans une release publique).

@@ -243,7 +243,7 @@ sealed class MainWindow : Window
             m.Items.Add(Accel(KCards.Item("Télécharger depuis un lien…", () => _ = Commands.MagnetDialog(b.XamlRoot)), VirtualKey.O, true));
             m.Items.Add(new MenuFlyoutSeparator());
             m.Items.Add(KCards.Item("Assistant de démarrage…", () => nav.GoTo("welcome")));
-            if (AppUpdater.Available) m.Items.Add(KCards.Item("Rechercher les mises à jour…", () => AppUpdater.Shared.CheckForUpdates()));
+            if (AppUpdater.Available) m.Items.Add(KCards.Item("Rechercher les mises à jour…", () => _ = AppUpdater.Shared.CheckForUpdates(true)));
             m.ShowAt(b);
         };
         return b;

@@ -43,11 +43,29 @@ public sealed partial class App : Application, IXamlMetadataProvider
         window.Activate();
         // comme sur Mac : les services démarrent une fois la fenêtre ouverte
         TMDbCache.Shared.SetDirectory(AppPaths.Cache("TMDb"));
+        AppUpdater.Shared.Start();
+        Notifier.Start();
         IPTVStore.Shared.Start();
         LibraryStore.Shared.Start();
         DownloadsModel.Shared.Start();
         MyPrefs.Shared.MigrateIfNeeded();
         TrackerModel.Shared.Start();
+        window.Closed += (_, _) =>
+        {
+            TorrentEngine.Shared.AppWillTerminate();
+            Notifier.Stop();
+        };
+        // premier lancement : l'assistant (il se rouvre depuis le menu)
+        Ui.Nav.Shared.ShowWelcome += () => _ = Ui.Welcome.Show(window.Content?.XamlRoot);
+        if (!Ui.Welcome.Done && window.Content is FrameworkElement content)
+            content.Loaded += (_, _) => { if (!Ui.Welcome.Done) UiThread.After(TimeSpan.FromMilliseconds(600), () => _ = Ui.Welcome.Show(content.XamlRoot)); };
+        // « Strapontin --play a.mkv [b.mkv…] » : ouvre directement la lecture (enchaînée si plusieurs fichiers)
+        var pl = Array.IndexOf(args, "--play");
+        if (pl >= 0)
+        {
+            var paths = args.Skip(pl + 1).TakeWhile(a => !a.StartsWith('-')).ToList();
+            if (paths.Count > 0) PlayerSession.Play(paths.Select(p => new PlayItem(p, Path.GetFileName(p), null, 0)).ToList());
+        }
         // copie d'essai pilotée par un script (CI)
         var es = Array.IndexOf(args, "--essai");
         if (Essai.Enabled && es >= 0 && es + 1 < args.Length) _ = EssaiScript.Run(args[es + 1], window);
