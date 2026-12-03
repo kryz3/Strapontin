@@ -57,7 +57,7 @@ static class EssaiScript
             case "attendre" when arg == "bibliotheque":
                 for (var n = 0; n < 240 && (LibraryStore.Shared.IsScanning || LibraryStore.Shared.Status.Length > 0); n++) await Task.Delay(500);
                 Essai.Say($"bibliothèque : {LibraryStore.Shared.Items.Count} titres, {LibraryStore.Shared.Items.Count(x => x.Media != null)} identifiés, {LibraryStore.Shared.Files.Count} fichiers");
-                foreach (var f in AppSettings.Shared.Folders) Essai.Say($"dossier {(Directory.Exists(f) ? "présent" : "ABSENT")} : {Path.GetFileName(f)}");
+                foreach (var f in AppSettings.Shared.Folders) Essai.Say($"dossier {(Directory.Exists(f) ? "présent" : "ABSENT")} : {f}");
                 if (LibraryStore.Shared.LastError is { Length: > 0 } le) Essai.Say($"erreur : {le}");
                 break;
             case "attendre":

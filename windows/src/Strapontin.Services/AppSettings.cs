@@ -59,6 +59,8 @@ public sealed class AppSettings : Observable
         bool B(string k, bool d) => raw[k]?.GetValueKind() is JsonValueKind.True or JsonValueKind.False ? raw[k]!.GetValue<bool>() : d;
         double D(string k, double d) => raw[k]?.GetValueKind() == JsonValueKind.Number ? raw[k]!.GetValue<double>() : d;
         folders = raw["folders"] is JsonArray a ? a.Select(x => x?.GetValue<string>()).OfType<string>().ToList() : [.. AppPaths.DefaultFolders];
+        if (Essai.Enabled)
+            Essai.Say($"réglages {FilePath} : {(File.Exists(FilePath) ? $"{raw.Count} clés" : "absent")}, dossiers {string.Join(" | ", folders)}");
         tmdbKey = S("tmdbKey", "");
         tmdbLanguage = S("tmdbLanguage", "fr-FR");
         omdbKey = S("omdbKey", "");

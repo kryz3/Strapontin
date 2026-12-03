@@ -14,6 +14,7 @@ foreach ($n in "The.Bear.S01E01.1080p.mkv", "The.Bear.S01E02.1080p.mkv", "The.Be
 @{ folders = @("$lib/Films", "$lib/Séries") } | ConvertTo-Json | Set-Content -Encoding utf8 "$home_/settings.json"
 @{ welcomeDone = $true } | ConvertTo-Json | Set-Content -Encoding utf8 "$home_/defaults.json"
 New-Item -ItemType Directory -Force captures | Out-Null
+Write-Host "settings.json avant :"; Get-Content "$home_/settings.json"
 
 $env:STRAPONTIN_HOME = $home_
 $env:STRAPONTIN_ESSAI = "1"
@@ -23,4 +24,5 @@ $p = Start-Process $Exe -ArgumentList '--essai', (Resolve-Path ci/essai-ui.txt) 
 if (-not $p.WaitForExit(300000)) { $p.Kill(); Write-Host "::warning::la copie d'essai ne s'est pas arrêtée à temps" }
 Get-Content $out -ErrorAction SilentlyContinue
 Get-Content "$home_/Logs/essai.log" -ErrorAction SilentlyContinue | Select-Object -First 60; "…"; Get-Content "$home_/Logs/essai.log" -ErrorAction SilentlyContinue | Select-Object -Last 60
+Write-Host "settings.json après :"; Get-Content "$home_/settings.json" -ErrorAction SilentlyContinue
 Write-Host "code de sortie : $($p.ExitCode)"
