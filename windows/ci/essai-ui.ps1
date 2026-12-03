@@ -24,5 +24,10 @@ $p = Start-Process $Exe -ArgumentList '--essai', (Resolve-Path ci/essai-ui.txt) 
 if (-not $p.WaitForExit(300000)) { $p.Kill(); Write-Host "::warning::la copie d'essai ne s'est pas arrêtée à temps" }
 Get-Content $out -ErrorAction SilentlyContinue
 Get-Content "$home_/Logs/essai.log" -ErrorAction SilentlyContinue | Select-Object -First 60; "…"; Get-Content "$home_/Logs/essai.log" -ErrorAction SilentlyContinue | Select-Object -Last 60
-Write-Host "settings.json après :"; Get-Content "$home_/settings.json" -ErrorAction SilentlyContinue
+if (Test-Path "$home_/Logs/crash.log") { Write-Host "crash.log :"; Get-Content "$home_/Logs/crash.log" }
+# arrêt brutal (exception native, non rattrapable) : ce qu'en dit le journal d'événements de Windows
+if ($p.ExitCode -ne 0) {
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-10) } -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match 'Strapontin' } | Select-Object -First 4 | ForEach-Object { "--- $($_.ProviderName) $($_.Id)"; $_.Message }
+}
 Write-Host "code de sortie : $($p.ExitCode)"

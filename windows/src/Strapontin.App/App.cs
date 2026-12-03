@@ -18,6 +18,11 @@ public sealed partial class App : Application, IXamlMetadataProvider
     {
         this.args = args;
         RequestedTheme = ApplicationTheme.Dark;
+        // une exception oubliée dans un gestionnaire d'interface ne ferme pas l'app : elle est notée dans Logs\crash.log
+        // (et dans le journal de la copie d'essai), puis l'app continue
+        UnhandledException += (_, e) => { CrashLog.Write("interface", e.Exception); e.Handled = true; };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => CrashLog.Write("fatale", e.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, e) => { CrashLog.Write("tâche", e.Exception); e.SetObserved(); };
     }
 
     public IXamlType GetXamlType(Type type) => provider.GetXamlType(type);
