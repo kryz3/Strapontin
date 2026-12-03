@@ -138,6 +138,12 @@ jobs:
           Get-Content "$env:LOCALAPPDATA/Strapontin/Logs/mpv.log" -ErrorAction SilentlyContinue | Select-String -Pattern 'vo/|d3d11|error|Error' | Select-Object -First 40
           if ($p.ExitCode -ne 0) { throw "autotest fenêtre : code $($p.ExitCode)" }
 
+      - name: Copie d'essai de l'app (bibliothèque, pages, lecteur, captures)
+        continue-on-error: true
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: ./ci/essai-ui.ps1
+
       - name: Captures dans le journal
         if: always()
         run: ./ci/show-captures.ps1

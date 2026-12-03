@@ -148,6 +148,9 @@ static class K
     public static T Hidden<T>(this T e, bool hidden) where T : UIElement { e.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible; return e; }
     public static T NoHit<T>(this T e) where T : UIElement { e.IsHitTestVisible = false; return e; }
 
+    /// Réglage sur place d'un objet tout juste créé.
+    public static T Also<T>(this T o, Action<T> a) { a(o); return o; }
+
     public static Rectangle Fill(Brush b) => new() { Fill = b };
 
     /// Bouton sans décor : tout son contenu est cliquable.
@@ -212,30 +215,11 @@ static class K
 /// Une image TMDb (adresse) ou locale (chemin), chargée sans bloquer ; rien tant qu'elle n'est pas là.
 static class Img
 {
-    public static Image Remote(string? urlOrPath, Stretch stretch = Stretch.UniformToFill, int decodeWidth = 0)
-    {
-        var img = new Image { Stretch = stretch };
-        Set(img, urlOrPath, decodeWidth);
-        return img;
-    }
-
-    public static void Set(Image img, string? urlOrPath, int decodeWidth = 0)
-    {
-        if (string.IsNullOrEmpty(urlOrPath)) { img.Source = null; return; }
-        try
-        {
-            var uri = urlOrPath.StartsWith("http", StringComparison.Ordinal) ? new Uri(urlOrPath) : new Uri(Path.GetFullPath(urlOrPath));
-            if (!uri.IsAbsoluteUri) return;
-            if (uri.IsFile && !File.Exists(urlOrPath)) { img.Source = null; return; }
-            var bmp = new BitmapImage { UriSource = uri };
-            if (decodeWidth > 0) bmp.DecodePixelWidth = decodeWidth;
-            img.Source = bmp;
-        }
-        catch (UriFormatException) { img.Source = null; }
-    }
+    public static Image Remote(string? urlOrPath, Stretch stretch = Stretch.UniformToFill, int decodeWidth = 0) =>
+        Images.View(urlOrPath, stretch, decodeWidth);
 
     /// Image JPEG ou PNG en mémoire (vignettes de la barre de temps).
-    public static async Task<BitmapImage?> FromBytes(byte[] data)
+    public static async Task<BitmapImage?> FromBytes(byte[] data, int decodeWidth = 0)
     {
         try
         {
@@ -246,6 +230,7 @@ static class Img
                 await w.StoreAsync();
             }
             var bmp = new BitmapImage();
+            if (decodeWidth > 0) bmp.DecodePixelWidth = decodeWidth;
             await bmp.SetSourceAsync(s);
             return bmp;
         }

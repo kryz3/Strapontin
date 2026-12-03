@@ -36,9 +36,14 @@ public sealed partial class App : Application, IXamlMetadataProvider
         }
         UiThread.Context = SynchronizationContext.Current;
         Player.PlayerHost.Install((s, h) => new Player.PlayerControls(s, h));
-        window = new Window { Title = "Strapontin", Content = new TextBlock { Text = "Strapontin" } };
+        window = new Ui.MainWindow();
         AppWindows.Main = window;
+        AppHooks.PrefetchImage = Ui.Images.Prefetch;
+        LibraryStore.Shared.ArtworkChanged += Ui.Images.Forget;
         window.Activate();
+        // copie d'essai pilotée par un script (CI)
+        var es = Array.IndexOf(args, "--essai");
+        if (Essai.Enabled && es >= 0 && es + 1 < args.Length) _ = EssaiScript.Run(args[es + 1], window);
     }
 
     [STAThread]

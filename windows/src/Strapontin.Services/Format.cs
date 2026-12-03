@@ -6,7 +6,7 @@ namespace Strapontin.Services;
 /// Textes affichés : tailles, durées, dates, en français.
 public static class Format
 {
-    static readonly CultureInfo Fr = CultureInfo.GetCultureInfo("fr-FR");
+    public static readonly CultureInfo Fr = CultureInfo.GetCultureInfo("fr-FR");
 
     /// « 345 Ko », « 12,3 Mo », « 1,23 Go » (unités décimales, comme le Finder).
     public static string Size(long n)
