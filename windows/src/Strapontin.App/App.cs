@@ -13,6 +13,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     readonly XamlControlsXamlMetaDataProvider provider = new();
     readonly string[] args;
     Window? window;
+    [ThreadStatic] static bool inFirstChance;
 
     public App(string[] args)
     {
@@ -23,6 +24,23 @@ public sealed partial class App : Application, IXamlMetadataProvider
         UnhandledException += (_, e) => { CrashLog.Write("interface", e.Exception); e.Handled = true; };
         AppDomain.CurrentDomain.UnhandledException += (_, e) => CrashLog.Write("fatale", e.ExceptionObject as Exception);
         TaskScheduler.UnobservedTaskException += (_, e) => { CrashLog.Write("tâche", e.Exception); e.SetObserved(); };
+        // copie d'essai : toutes les exceptions, même rattrapées (une exception « rangée » par WinUI arrête l'app sans
+        // passer par les gestionnaires ci-dessus ; la dernière notée ici en est la cause)
+        if (Essai.Enabled)
+        {
+            var n = 0;
+            AppDomain.CurrentDomain.FirstChanceException += (_, e) =>
+            {
+                if (inFirstChance || Interlocked.Increment(ref n) > 300) return;
+                inFirstChance = true;   // écrire le journal peut lui-même lever (et rattraper) une exception
+                try
+                {
+                    var stack = new System.Diagnostics.StackTrace(1, false).ToString().Replace(Environment.NewLine, " | ");
+                    Essai.Say($"exception {e.Exception.GetType().Name} : {e.Exception.Message} @ {stack[..Math.Min(1500, stack.Length)]}");
+                }
+                finally { inFirstChance = false; }
+            };
+        }
     }
 
     public IXamlType GetXamlType(Type type) => provider.GetXamlType(type);
