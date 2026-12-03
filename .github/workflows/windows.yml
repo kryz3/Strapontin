@@ -1,0 +1,242 @@
+name: Windows
+
+# Version Windows native (dossier windows/) : tests du cœur, compilation de l'app WinUI 3, autotests de lecture
+# (sans fenêtre puis dans la vraie fenêtre, avec une capture d'écran), installeur. Ne touche pas à la version Mac.
+# Un tag win-vX.Y.Z publie en plus une release Windows (job release) : installeur signé pour les mises à jour intégrées.
+# Les tags vX.Y.Z restent ceux du Mac (release.yml) ; une release Windows n'est jamais marquée « latest », car le Mac
+# lit son appcast dans releases/latest.
+on:
+  push:
+    branches: [main, windows]
+    tags: ["win-v*"]
+    paths: ["windows/**", ".github/workflows/windows.yml"]
+  pull_request:
+    paths: ["windows/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      # moteur de téléchargement intégré (Transmission officiel, MSI x64)
+      TRANSMISSION_VERSION: "4.0.6"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        run: |
+          # win-v1.2.3 → 1.2.3 ; ailleurs la version du dépôt (Directory.Build.props), installeur marqué « ci »
+          if ($env:GITHUB_REF -like 'refs/tags/win-v*') { $v = $env:GITHUB_REF_NAME -replace '^win-v', '' } else { $v = '' }
+          if ($v -and $v -notmatch '^\d+\.\d+\.\d+$') { throw "tag $env:GITHUB_REF_NAME : attendu win-vX.Y.Z" }
+          "STRAPONTIN_VERSION=$v" >> $env:GITHUB_ENV
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: libmpv (build Windows de shinchiro/mpv-winbuild-cmake)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $rel = gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest | ConvertFrom-Json
+          $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d{8}-git-[0-9a-f]+\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "pas de mpv-dev-x86_64 dans $($rel.tag_name)" }
+          Write-Host "libmpv : $($asset.name) ($($rel.tag_name))"
+          New-Item -ItemType Directory -Force third_party/mpv | Out-Null
+          Invoke-WebRequest $asset.browser_download_url -OutFile third_party/mpv.7z
+          7z x third_party/mpv.7z -othird_party/mpv -y | Out-Null
+          Get-ChildItem third_party/mpv -Filter *.dll | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
+          if (-not (Test-Path third_party/mpv/libmpv-2.dll)) { throw "libmpv-2.dll absente de l'archive" }
+
+      - name: Transmission (moteur intégré)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $rel = gh api "repos/transmission/transmission/releases/tags/$env:TRANSMISSION_VERSION" | ConvertFrom-Json
+          $asset = $rel.assets | Where-Object { $_.name -match '-x64\.msi$' } | Select-Object -First 1
+          if (-not $asset) { throw "pas de MSI x64 pour Transmission $env:TRANSMISSION_VERSION" }
+          Write-Host "Transmission : $($asset.name)"
+          Invoke-WebRequest $asset.browser_download_url -OutFile third_party/transmission.msi
+          $target = Join-Path $PWD third_party/transmission-msi
+          Start-Process msiexec.exe -ArgumentList '/a', (Resolve-Path third_party/transmission.msi), '/qn', "TARGETDIR=$target" -Wait
+          $daemon = Get-ChildItem $target -Recurse -Filter transmission-daemon.exe | Select-Object -First 1
+          if (-not $daemon) { throw "transmission-daemon.exe introuvable dans le MSI" }
+          New-Item -ItemType Directory -Force third_party/engine | Out-Null
+          # le démon et les DLL à côté de lui (OpenSSL, curl…) ; pas l'interface graphique
+          Get-ChildItem $daemon.DirectoryName -File | Where-Object { $_.Extension -in '.exe', '.dll' -and $_.Name -notmatch 'qt|transmission-qt' } |
+            Copy-Item -Destination third_party/engine
+          Get-ChildItem third_party/engine | ForEach-Object { Write-Host "  $($_.Name)" }
+          & third_party/engine/transmission-daemon.exe --version
+
+      - name: Vidéo d'essai (ffmpeg)
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Out-Null; Import-Module "$env:ChocolateyInstall\helpers\chocolateyProfile.psm1"; refreshenv }
+          ffmpeg -version | Select-Object -First 1
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=24 -f lavfi -i sine=frequency=440 -t 20 `
+            -c:v libx264 -pix_fmt yuv420p -c:a aac -metadata:s:a:0 language=fre -y "$env:RUNNER_TEMP/test.mkv"
+          "FFMPEG_DIR=$(Split-Path (Get-Command ffmpeg).Source)" >> $env:GITHUB_ENV
+
+      - name: Tests du cœur et de libmpv
+        run: |
+          $env:PATH = "$env:FFMPEG_DIR;$env:PATH"
+          dotnet build tests/Strapontin.Core.Tests -c Release
+          Copy-Item third_party/mpv/libmpv-2.dll tests/Strapontin.Core.Tests/bin/Release/net10.0/
+          dotnet test tests/Strapontin.Core.Tests -c Release --no-build --logger "console;verbosity=normal"
+
+      - name: Tests des services (bibliothèque, séance de lecture avec libmpv)
+        run: |
+          dotnet build tests/Strapontin.Services.Tests -c Release
+          Copy-Item third_party/mpv/libmpv-2.dll tests/Strapontin.Services.Tests/bin/Release/net10.0/
+          $env:STRAPONTIN_TEST_VIDEO = "$env:RUNNER_TEMP/test.mkv"
+          dotnet test tests/Strapontin.Services.Tests -c Release --no-build --logger "console;verbosity=normal"
+
+      - name: Compiler l'app
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
+          # mises à jour intégrées : seulement dans une release (dépôt des releases + clé publique de vérification)
+          STRAPONTIN_FEED_REPOSITORY: ${{ startsWith(github.ref, 'refs/tags/win-v') && github.repository || '' }}
+          STRAPONTIN_UPDATE_PUBLIC_KEY: ${{ startsWith(github.ref, 'refs/tags/win-v') && vars.STRAPONTIN_UPDATE_PUBLIC_KEY || '' }}
+        run: |
+          if ($env:STRAPONTIN_VERSION -and -not $env:STRAPONTIN_UPDATE_PUBLIC_KEY) { throw "variable de dépôt STRAPONTIN_UPDATE_PUBLIC_KEY absente : une release doit pouvoir se mettre à jour" }
+          # clé OpenSubtitles brouillée (même brouillage que le Mac) : jamais telle quelle dans l'exe
+          if ($env:OPENSUBTITLES_API_KEY) {
+            $k = [Text.Encoding]::UTF8.GetBytes($env:OPENSUBTITLES_API_KEY); $s = [Text.Encoding]::UTF8.GetBytes("strapontin")
+            for ($i = 0; $i -lt $k.Length; $i++) { $k[$i] = $k[$i] -bxor $s[$i % $s.Length] }
+            $env:OPENSUBTITLES_API_KEY_X = [Convert]::ToBase64String($k)
+          }
+          Remove-Item Env:OPENSUBTITLES_API_KEY
+          $ver = if ($env:STRAPONTIN_VERSION) { @("-p:Version=$env:STRAPONTIN_VERSION") } else { @() }
+          dotnet publish src/Strapontin.App -c Release -r win-x64 -p:Platform=x64 --self-contained -o dist/Strapontin @ver
+          Copy-Item third_party/mpv/libmpv-2.dll dist/Strapontin/
+          New-Item -ItemType Directory -Force dist/Strapontin/engine | Out-Null
+          Copy-Item third_party/engine/* dist/Strapontin/engine/
+          Get-ChildItem dist/Strapontin -File | Measure-Object -Property Length -Sum | ForEach-Object { Write-Host ("{0} fichiers, {1:N0} Mo" -f $_.Count, ($_.Sum / 1MB)) }
+
+      - name: Contenu de l'exe (jamais d'indexeur dans une version publique)
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP build-info.txt
+          Start-Process dist/Strapontin/Strapontin.exe -ArgumentList '--build-info' -Wait -NoNewWindow -RedirectStandardOutput $out
+          Get-Content $out
+          if (Select-String -Path $out -Pattern 'indexeur=PRÉSENT' -SimpleMatch -Quiet) { throw "un indexeur est fourni avec l'app" }
+
+      - name: Autotest sans fenêtre (libmpv embarqué)
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP selftest.txt
+          $p = Start-Process dist/Strapontin/Strapontin.exe -ArgumentList '--selftest', "$env:RUNNER_TEMP/test.mkv" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out
+          Get-Content $out
+          if ($p.ExitCode -ne 0) { throw "autotest : code $($p.ExitCode)" }
+
+      - name: Vignettes et analyse audio (sans fenêtre)
+        continue-on-error: true
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP checks.txt
+          Start-Process dist/Strapontin/Strapontin.exe -ArgumentList '--vignettes', "$env:RUNNER_TEMP/test.mkv" -Wait -NoNewWindow -RedirectStandardOutput $out
+          Get-Content $out
+          # l'analyse du son demande au moins une minute : deux « épisodes » de 70 s
+          $env:PATH = "$env:FFMPEG_DIR;$env:PATH"
+          foreach ($n in 1, 2) { ffmpeg -loglevel error -f lavfi -i "sine=frequency=$(300 * $n):duration=70" -c:a aac -y "$env:RUNNER_TEMP/Serie.S01E0$n.mka" }
+          Start-Process dist/Strapontin/Strapontin.exe -ArgumentList '--analyser', "$env:RUNNER_TEMP/Serie.S01E01.mka", "$env:RUNNER_TEMP/Serie.S01E02.mka" -Wait -NoNewWindow -RedirectStandardOutput $out
+          Get-Content $out
+
+      - name: Autotest dans la vraie fenêtre de lecture (capture d'écran)
+        continue-on-error: true
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $out = Join-Path $env:RUNNER_TEMP selftest-window.txt
+          $p = Start-Process dist/Strapontin/Strapontin.exe -ArgumentList '--selftest-window', "$env:RUNNER_TEMP/test.mkv", '--hold', '12' -PassThru -RedirectStandardOutput $out
+          Start-Sleep -Seconds 8
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          New-Item -ItemType Directory -Force captures | Out-Null
+          $bmp.Save("$PWD/captures/lecteur.png")
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "la fenêtre de lecture ne s'est pas fermée" }
+          Get-Content $out
+          Get-Content "$env:LOCALAPPDATA/Strapontin/Logs/selftest.log" -ErrorAction SilentlyContinue
+          Get-Content "$env:LOCALAPPDATA/Strapontin/Logs/mpv.log" -ErrorAction SilentlyContinue | Select-String -Pattern 'vo/|d3d11|error|Error' | Select-Object -First 40
+          if ($p.ExitCode -ne 0) { throw "autotest fenêtre : code $($p.ExitCode)" }
+
+      - name: Copie d'essai de l'app (bibliothèque, pages, lecteur, captures)
+        continue-on-error: true
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: ./ci/essai-ui.ps1
+
+      - name: Captures dans le journal
+        if: always()
+        run: ./ci/show-captures.ps1
+
+      - name: Installeur
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { choco install innosetup -y --no-progress | Out-Null; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          # une release : le nom que cherchent les mises à jour intégrées (UpdateFeed.InstallerName)
+          if ($env:STRAPONTIN_VERSION) { $v = $env:STRAPONTIN_VERSION; $name = "/FStrapontin-Setup-x64" } else { $v = "0.0.0-ci"; $name = "/FStrapontin-$v-Setup" }
+          & $iscc /Qp "/DAppVersion=$v" /DSourceDir=..\dist\Strapontin /DOutputDir=..\dist $name installer\Strapontin.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC : code $LASTEXITCODE" }
+          Get-ChildItem dist/*.exe
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Strapontin-Windows
+          path: |
+            windows/dist/Strapontin-*.exe
+            windows/captures/*.png
+          if-no-files-found: warn
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/win-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Strapontin-Windows
+          path: out
+
+      - name: Signer l'installeur
+        env:
+          # clé privée ECDSA P-256 (PEM) ; la clé publique correspondante est la variable STRAPONTIN_UPDATE_PUBLIC_KEY
+          WIN_UPDATE_PRIVATE_KEY: ${{ secrets.WIN_UPDATE_PRIVATE_KEY }}
+          PUBLIC_KEY: ${{ vars.STRAPONTIN_UPDATE_PUBLIC_KEY }}
+        run: |
+          set -eu
+          f=out/windows/dist/Strapontin-Setup-x64.exe
+          [ -f "$f" ] || f=$(find out -name Strapontin-Setup-x64.exe | head -1)
+          [ -n "$f" ] && [ -f "$f" ] || { echo "::error::installeur absent de l'artefact"; exit 1; }
+          [ -n "$WIN_UPDATE_PRIVATE_KEY" ] || { echo "::error::secret WIN_UPDATE_PRIVATE_KEY absent"; exit 1; }
+          mkdir -p dist && cp "$f" dist/
+          KEY="$RUNNER_TEMP/update-key.pem"
+          (umask 077; printf '%s\n' "$WIN_UPDATE_PRIVATE_KEY" > "$KEY")
+          openssl dgst -sha256 -sign "$KEY" -out dist/Strapontin-Setup-x64.exe.sig dist/Strapontin-Setup-x64.exe
+          rm -f "$KEY"
+          # vérifiée avec la clé publique compilée dans l'app, comme le fera l'app : sinon personne ne pourrait l'installer
+          printf '%s' "$PUBLIC_KEY" | base64 -d > "$RUNNER_TEMP/pub.der"
+          openssl dgst -sha256 -verify "$RUNNER_TEMP/pub.der" -keyform DER -signature dist/Strapontin-Setup-x64.exe.sig dist/Strapontin-Setup-x64.exe
+
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          V="${GITHUB_REF_NAME#win-v}"
+          awk -v v="$V" '$0 ~ "^## \\[?"v"\\]?" {on=1; next} /^## / && on {exit} on' windows/CHANGELOG.md > notes.md 2>/dev/null || true
+          [ -s notes.md ] || echo "Strapontin $V pour Windows." > notes.md
+          # jamais « latest » : le Mac lit son appcast dans la dernière release
+          gh release create "$GITHUB_REF_NAME" dist/Strapontin-Setup-x64.exe dist/Strapontin-Setup-x64.exe.sig \
+            --title "Strapontin $V pour Windows" --notes-file notes.md --latest=false

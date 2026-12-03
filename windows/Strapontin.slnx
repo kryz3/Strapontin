@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Strapontin.Core/Strapontin.Core.csproj" />
+    <Project Path="src/Strapontin.Mpv/Strapontin.Mpv.csproj" />
+    <Project Path="src/Strapontin.Services/Strapontin.Services.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Strapontin.Core.Tests/Strapontin.Core.Tests.csproj" />
+    <Project Path="tests/Strapontin.Services.Tests/Strapontin.Services.Tests.csproj" />
+  </Folder>
+</Solution>

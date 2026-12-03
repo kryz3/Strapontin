@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Authors>Strapontin</Authors>
+    <Product>Strapontin</Product>
+    <Copyright>GPL-3.0</Copyright>
+    <!-- Version : remplacée en CI à partir du tag win-vX.Y.Z -->
+    <Version Condition="'$(Version)' == ''">0.1.0</Version>
+    <NeutralLanguage>fr-FR</NeutralLanguage>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>

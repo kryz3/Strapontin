@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- La logique, sans interface : même rôle que StrapontinCore côté Mac. Testée sous Linux et Windows. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Strapontin.Core</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Strapontin.Core.Tests" />
+  </ItemGroup>
+</Project>
