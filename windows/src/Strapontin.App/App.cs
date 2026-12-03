@@ -34,7 +34,10 @@ public sealed partial class App : Application, IXamlMetadataProvider
             SelfTest.Window(args[i + 1], h >= 0 && h + 1 < args.Length && double.TryParse(args[h + 1], out var v) ? v : 8);
             return;
         }
+        UiThread.Context = SynchronizationContext.Current;
+        Player.PlayerHost.Install();
         window = new Window { Title = "Strapontin", Content = new TextBlock { Text = "Strapontin" } };
+        AppWindows.Main = window;
         window.Activate();
     }
 

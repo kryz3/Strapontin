@@ -41,8 +41,31 @@ sealed class OverlayWindow : Window
         video.Minimized += m => { if (!closed) { if (m) AppWindow.Hide(); else { AppWindow.Show(); Follow(); } } };
         // un clic sur le bord de la fenêtre vidéo l'active : le clavier revient aux contrôles
         video.Activated += () => { if (!closed) SetForegroundWindow(Handle); };
-        Closed += (_, _) => closed = true;
+        Closed += (_, _) => { closed = true; ShowCursorAgain(); };
+        Root.PointerMoved += (_, _) => { ShowCursorAgain(); Activity?.Invoke(); };
+        Root.PointerPressed += (_, _) => Activity?.Invoke();
+        Root.PointerWheelChanged += (_, _) => Activity?.Invoke();
         Follow();
+    }
+
+    /// Souris bougée, clic, molette : les contrôles reviennent.
+    public event Action? Activity;
+
+    bool cursorHidden;
+
+    /// Curseur caché jusqu'au prochain mouvement de la souris (contrôles masqués pendant la lecture).
+    public void HideCursor()
+    {
+        if (cursorHidden || closed) return;
+        cursorHidden = true;
+        ShowCursor(false);
+    }
+
+    void ShowCursorAgain()
+    {
+        if (!cursorHidden) return;
+        cursorHidden = false;
+        ShowCursor(true);
     }
 
     /// Recouvre la zone de la vidéo, au pixel près.

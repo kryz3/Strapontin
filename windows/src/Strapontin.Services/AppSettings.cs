@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Strapontin.Core;
 
-namespace Strapontin.App;
+namespace Strapontin.Services;
 
 /// Réglages persistés (settings.json dans le dossier de l'app), mêmes clés et mêmes valeurs par défaut que le Mac.
 public sealed class AppSettings : Observable

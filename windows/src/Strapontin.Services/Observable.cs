@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 
-namespace Strapontin.App;
+namespace Strapontin.Services;
 
 /// Base des modèles observés par l'interface (l'équivalent d'ObservableObject en SwiftUI).
 /// `Changed` signale qu'une propriété a bougé ; les vues s'y abonnent et se redessinent.

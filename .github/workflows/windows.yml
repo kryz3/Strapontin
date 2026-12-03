@@ -81,6 +81,13 @@ jobs:
           Copy-Item third_party/mpv/libmpv-2.dll tests/Strapontin.Core.Tests/bin/Release/net10.0/
           dotnet test tests/Strapontin.Core.Tests -c Release --no-build --logger "console;verbosity=normal"
 
+      - name: Tests des services (bibliothèque, séance de lecture avec libmpv)
+        run: |
+          dotnet build tests/Strapontin.Services.Tests -c Release
+          Copy-Item third_party/mpv/libmpv-2.dll tests/Strapontin.Services.Tests/bin/Release/net10.0/
+          $env:STRAPONTIN_TEST_VIDEO = "$env:RUNNER_TEMP/test.mkv"
+          dotnet test tests/Strapontin.Services.Tests -c Release --no-build --logger "console;verbosity=normal"
+
       - name: Compiler l'app
         env:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
@@ -130,6 +137,10 @@ jobs:
           Get-Content "$env:LOCALAPPDATA/Strapontin/Logs/selftest.log" -ErrorAction SilentlyContinue
           Get-Content "$env:LOCALAPPDATA/Strapontin/Logs/mpv.log" -ErrorAction SilentlyContinue | Select-String -Pattern 'vo/|d3d11|error|Error' | Select-Object -First 40
           if ($p.ExitCode -ne 0) { throw "autotest fenêtre : code $($p.ExitCode)" }
+
+      - name: Captures dans le journal
+        if: always()
+        run: ./ci/show-captures.ps1
 
       - name: Installeur
         run: |

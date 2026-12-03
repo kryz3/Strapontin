@@ -56,5 +56,6 @@
   <ItemGroup>
     <ProjectReference Include="..\Strapontin.Core\Strapontin.Core.csproj" />
     <ProjectReference Include="..\Strapontin.Mpv\Strapontin.Mpv.csproj" />
+    <ProjectReference Include="..\Strapontin.Services\Strapontin.Services.csproj" />
   </ItemGroup>
 </Project>

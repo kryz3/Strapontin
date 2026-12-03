@@ -99,6 +99,42 @@ sealed class VideoWindow : IDisposable
         BoundsChanged?.Invoke();
     }
 
+    WINDOWPLACEMENT? beforeMini;
+    public bool IsMini => beforeMini != null;
+
+    /// Mini-lecteur : petite fenêtre toujours au premier plan dans le coin bas droit de l'écran ; false la remet comme avant.
+    public void SetMini(bool on)
+    {
+        if (on == IsMini) return;
+        if (on)
+        {
+            if (IsFullscreen) SetFullscreen(false);
+            var p = new WINDOWPLACEMENT { Length = Marshal.SizeOf<WINDOWPLACEMENT>() };
+            GetWindowPlacement(Handle, ref p);
+            beforeMini = p;
+            var s = GetDpiForWindow(Handle) / 96.0;
+            int w = (int)(480 * s), h = (int)(270 * s), margin = (int)(20 * s);
+            var work = MonitorWork(Handle);
+            if (IsZoomed(Handle)) ShowWindow(Handle, SW_RESTORE);
+            SetWindowPos(Handle, HWND_TOPMOST, work.Right - w - margin, work.Bottom - h - margin, w, h, SWP_SHOWWINDOW);
+        }
+        else
+        {
+            var p = beforeMini!.Value;
+            beforeMini = null;
+            SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            SetWindowPlacement(Handle, ref p);
+        }
+        BoundsChanged?.Invoke();
+    }
+
+    /// Copie d'essai : taille et niveau de la fenêtre.
+    public string Describe()
+    {
+        GetWindowRect(Handle, out var r);
+        return $"{r.Width}x{r.Height} niveau={(IsMini ? "premier-plan" : "normal")}";
+    }
+
     /// Déplacer la fenêtre (depuis la barre du haut des contrôles) ou la redimensionner par un bord.
     public void BeginMove() => BeginSystemDrag(Handle, HTCAPTION);
     public void BeginResize(int hit) => BeginSystemDrag(Handle, hit);

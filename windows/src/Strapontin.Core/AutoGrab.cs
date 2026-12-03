@@ -38,6 +38,8 @@ public sealed class Follow
     }
 
     public List<string> Titles => new[] { Title, OriginalTitle }.OfType<string>().ToList();
+
+    public Follow Clone() => (Follow)MemberwiseClone();
 }
 
 /// Ce qu'on a déjà envoyé au moteur de téléchargement, pour ne pas le reprendre au prochain passage.

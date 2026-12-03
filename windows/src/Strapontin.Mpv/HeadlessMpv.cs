@@ -119,6 +119,21 @@ public sealed class HeadlessMpv : IDisposable
         finally { Native.mpv_free_node_contents(ref node); }
     }
 
+    /// L'image décodée, après les filtres, en JPEG (écrite par mpv lui-même : pas d'encodeur à embarquer).
+    public byte[]? GrabJpeg(int quality = 72)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"strapontin-vignette-{Guid.NewGuid():N}.jpg");
+        try
+        {
+            Set("screenshot-format", "jpg");
+            Set("screenshot-jpeg-quality", quality.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (!Command("screenshot-to-file", path, "video") || !File.Exists(path)) return null;
+            return File.ReadAllBytes(path);
+        }
+        catch (IOException) { return null; }
+        finally { try { File.Delete(path); } catch (IOException) { } }
+    }
+
     /// libmpv est-elle présente ?
     public static bool Available => Native.Available();
 }

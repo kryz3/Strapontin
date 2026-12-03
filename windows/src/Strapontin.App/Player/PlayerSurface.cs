@@ -14,14 +14,28 @@ sealed class PlayerSurface
 
     /// Fermée pour de bon (fenêtres et mpv).
     public event Action? Closed;
+    /// Alt+F4 ou la barre des tâches : par défaut la fenêtre se ferme ; le lecteur peut s'en charger.
+    public Action? CloseRequested { get; set; }
 
-    public PlayerSurface(string title, IEnumerable<(string, string)>? options = null, string vo = "gpu-next")
+    /// Fenêtres seulement (mpv déjà arrêté par ailleurs).
+    public void CloseWindows()
+    {
+        if (closing) return;
+        closing = true;
+        Overlay.Close();
+        Video.Dispose();
+        Closed?.Invoke();
+    }
+
+    public PlayerSurface(string title, IEnumerable<(string, string)>? options = null, string vo = "gpu-next", bool hidden = false)
     {
         Video = new VideoWindow(title);
         var ui = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
         Mpv = new MpvPlayer(AppSettings.Shared.PlayerOptions, vo, Video.Handle, options, ui);
         Overlay = new OverlayWindow(Video);
-        Video.CloseRequested += Close;
+        Video.CloseRequested += () => (CloseRequested ?? Close)();
+        // copie d'essai sans vrai rendu : rien à l'écran, l'utilisateur n'est pas gêné
+        if (hidden) return;
         Video.Show();
         Overlay.ShowOver();
     }

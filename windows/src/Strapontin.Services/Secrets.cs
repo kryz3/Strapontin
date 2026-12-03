@@ -1,16 +1,16 @@
 using System.Reflection;
 using Strapontin.Core;
 
-namespace Strapontin.App;
+namespace Strapontin.Services;
 
 /// Clés fournies au moment de la compilation, jamais écrites dans le code.
 ///
 /// La CI (ou une compilation locale) les passe en propriétés MSBuild ; elles finissent en métadonnées de
 /// l'assembly. Pendant le développement, les variables d'environnement servent de repli. Une clé saisie dans
 /// les réglages passe toujours avant.
-static class Secrets
+public static class Secrets
 {
-    static readonly Dictionary<string, string> Meta = typeof(Secrets).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+    static readonly Dictionary<string, string> Meta = (System.Reflection.Assembly.GetEntryAssembly() ?? typeof(Secrets).Assembly).GetCustomAttributes<AssemblyMetadataAttribute>()
         .Where(a => a.Value != null).GroupBy(a => a.Key).ToDictionary(g => g.Key, g => g.First().Value!);
 
     static string? M(string key) => Meta.TryGetValue(key, out var v) && v.Trim().Length > 0 ? v.Trim() : null;
