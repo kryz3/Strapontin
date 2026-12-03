@@ -35,7 +35,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
             return;
         }
         UiThread.Context = SynchronizationContext.Current;
-        Player.PlayerHost.Install();
+        Player.PlayerHost.Install((s, h) => new Player.PlayerControls(s, h));
         window = new Window { Title = "Strapontin", Content = new TextBlock { Text = "Strapontin" } };
         AppWindows.Main = window;
         window.Activate();

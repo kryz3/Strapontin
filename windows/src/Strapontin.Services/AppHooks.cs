@@ -8,6 +8,8 @@ public static class AppHooks
     public static Action<string, string?, string?>? Notify { get; set; }
     /// Ouvre une page : clé de fiche (« movie:603 »), « ep:… », « history », « storage »…
     public static Action<string>? Open { get; set; }
+    /// Précharge une image distante (grand fond de la carte suivante…).
+    public static Action<string>? PrefetchImage { get; set; }
 }
 
 /// Copie d'essai : une instance isolée pilotée par la CI (captures d'écran, scénarios). Inerte sans STRAPONTIN_ESSAI.
