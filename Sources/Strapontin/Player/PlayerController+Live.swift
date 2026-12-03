@@ -270,7 +270,14 @@ enum OnlineSubs: Equatable {
 
 extension PlayerController {
     /// Cherche les sous-titres du titre en cours (film, ou série + saison + épisode TMDb), quelle que soit la source.
-    func searchSubtitles() { searchSubtitles(languages: nil) }
+    /// « Sous-titres en ligne » : un seul, le meilleur, dans la langue retenue pour ce titre, sinon la première des
+    /// Réglages ; chargé tout de suite. Un seul téléchargement par clic.
+    func searchSubtitles() {
+        let first = AppSettings.shared.onlineSubLangs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            .first { !$0.isEmpty } ?? "fr"
+        let lang = currentTitle?.mediaKey.flatMap(OnlineSubtitlePref.get) ?? first
+        searchSubtitles(languages: [lang], autoPick: true)
+    }
 
     /// `languages` : à la place des langues des Réglages (épisode suivant : la langue choisie pour la série).
     /// `autoPick` : charger tout de suite le meilleur (épisode suivant). Sinon rien n'est téléchargé avant un clic :
@@ -322,7 +329,7 @@ extension PlayerController {
                     main = try await client.search(query: query, languages: langs)
                 }
                 let r = OpenSubtitlesClient.merge(main, hashed: hashed, languages: langs, videoNames: names, videoFps: videoFps)
-                model.onlineSubs = r.isEmpty ? .message("Aucun sous-titre trouvé en \(langs.joined(separator: ", ")).") : .results(Array(r.prefix(15)))
+                model.onlineSubs = r.isEmpty ? .message("Aucun sous-titre trouvé en \(langs.joined(separator: ", ")).") : .results(Array(r.prefix(autoPick ? 1 : 15)))
                 // épisode suivant : le meilleur est chargé tout de suite ; sinon on attend un clic
                 if autoPick, let best = r.first { pickOnlineSubtitle(best.id, result: best) }
             } catch {

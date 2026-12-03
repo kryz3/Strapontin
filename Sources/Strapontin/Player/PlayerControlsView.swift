@@ -580,9 +580,9 @@ struct TracksPanel: View {
     @ViewBuilder private func onlineSection(_ search: @escaping () -> Void) -> some View {
         switch online {
         case .idle:
-            Button("Chercher en ligne…", action: search).buttonStyle(.link).font(.system(size: 12)).padding(.horizontal, 10).padding(.top, 4)
+            Button("Sous-titres en ligne", action: search).buttonStyle(.link).font(.system(size: 12)).padding(.horizontal, 10).padding(.top, 4)
         case .searching:
-            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Recherche…").font(.system(size: 12)) }.padding(10)
+            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Recherche du meilleur sous-titre…").font(.system(size: 12)) }.padding(10)
         case .message(let m):
             Text(m).font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 6)
                 .fixedSize(horizontal: false, vertical: true)
