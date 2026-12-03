@@ -24,13 +24,16 @@ public static class UiThread
     /// Une fois, après un délai.
     public static void After(TimeSpan delay, Action a) => _ = Task.Delay(delay).ContinueWith(_ => Post(a), TaskScheduler.Default);
 
-    /// Revenir sur le fil de l'interface après un `await` lancé ailleurs.
-    public static Task Switch()
+    /// Revenir sur le fil de l'interface après un `await` lancé ailleurs : la suite du code y est postée directement
+    /// (une Task complétée depuis le fil de l'interface rendrait la main sur le fil d'où l'on attendait, pas ici).
+    public static SwitchAwaitable Switch() => default;
+
+    public readonly struct SwitchAwaitable : System.Runtime.CompilerServices.INotifyCompletion
     {
-        if (IsCurrent) return Task.CompletedTask;
-        var t = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Post(() => t.SetResult());
-        return t.Task;
+        public SwitchAwaitable GetAwaiter() => this;
+        public bool IsCompleted => IsCurrent;
+        public void OnCompleted(Action continuation) => Context!.Post(_ => continuation(), null);
+        public void GetResult() { }
     }
 }
 

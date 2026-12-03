@@ -215,6 +215,13 @@ public sealed class LibraryStore : Observable
             }
             await MatchPending();
         }
+        catch (Exception e)
+        {
+            // jamais en silence : le scan suivant repartira de zéro, mais on sait pourquoi celui-ci s'est arrêté
+            await UiThread.Switch();
+            LastError = $"Scan interrompu : {e.Message}";
+            Essai.Say($"scan interrompu : {e}");
+        }
         finally
         {
             await UiThread.Switch();
