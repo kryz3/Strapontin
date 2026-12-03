@@ -2,9 +2,13 @@ name: Windows
 
 # Version Windows native (dossier windows/) : tests du cœur, compilation de l'app WinUI 3, autotests de lecture
 # (sans fenêtre puis dans la vraie fenêtre, avec une capture d'écran), installeur. Ne touche pas à la version Mac.
+# Un tag win-vX.Y.Z publie en plus une release Windows (job release) : installeur signé pour les mises à jour intégrées.
+# Les tags vX.Y.Z restent ceux du Mac (release.yml) ; une release Windows n'est jamais marquée « latest », car le Mac
+# lit son appcast dans releases/latest.
 on:
   push:
     branches: [main, windows]
+    tags: ["win-v*"]
     paths: ["windows/**", ".github/workflows/windows.yml"]
   pull_request:
     paths: ["windows/**", ".github/workflows/windows.yml"]
@@ -27,6 +31,13 @@ jobs:
       TRANSMISSION_VERSION: "4.0.6"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Version
+        run: |
+          # win-v1.2.3 → 1.2.3 ; ailleurs la version du dépôt (Directory.Build.props), installeur marqué « ci »
+          if ($env:GITHUB_REF -like 'refs/tags/win-v*') { $v = $env:GITHUB_REF_NAME -replace '^win-v', '' } else { $v = '' }
+          if ($v -and $v -notmatch '^\d+\.\d+\.\d+$') { throw "tag $env:GITHUB_REF_NAME : attendu win-vX.Y.Z" }
+          "STRAPONTIN_VERSION=$v" >> $env:GITHUB_ENV
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -92,7 +103,11 @@ jobs:
         env:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
+          # mises à jour intégrées : seulement dans une release (dépôt des releases + clé publique de vérification)
+          STRAPONTIN_FEED_REPOSITORY: ${{ startsWith(github.ref, 'refs/tags/win-v') && github.repository || '' }}
+          STRAPONTIN_UPDATE_PUBLIC_KEY: ${{ startsWith(github.ref, 'refs/tags/win-v') && vars.STRAPONTIN_UPDATE_PUBLIC_KEY || '' }}
         run: |
+          if ($env:STRAPONTIN_VERSION -and -not $env:STRAPONTIN_UPDATE_PUBLIC_KEY) { throw "variable de dépôt STRAPONTIN_UPDATE_PUBLIC_KEY absente : une release doit pouvoir se mettre à jour" }
           # clé OpenSubtitles brouillée (même brouillage que le Mac) : jamais telle quelle dans l'exe
           if ($env:OPENSUBTITLES_API_KEY) {
             $k = [Text.Encoding]::UTF8.GetBytes($env:OPENSUBTITLES_API_KEY); $s = [Text.Encoding]::UTF8.GetBytes("strapontin")
@@ -100,7 +115,8 @@ jobs:
             $env:OPENSUBTITLES_API_KEY_X = [Convert]::ToBase64String($k)
           }
           Remove-Item Env:OPENSUBTITLES_API_KEY
-          dotnet publish src/Strapontin.App -c Release -r win-x64 -p:Platform=x64 --self-contained -o dist/Strapontin
+          $ver = if ($env:STRAPONTIN_VERSION) { @("-p:Version=$env:STRAPONTIN_VERSION") } else { @() }
+          dotnet publish src/Strapontin.App -c Release -r win-x64 -p:Platform=x64 --self-contained -o dist/Strapontin @ver
           Copy-Item third_party/mpv/libmpv-2.dll dist/Strapontin/
           New-Item -ItemType Directory -Force dist/Strapontin/engine | Out-Null
           Copy-Item third_party/engine/* dist/Strapontin/engine/
@@ -119,6 +135,15 @@ jobs:
           $p = Start-Process dist/Strapontin/Strapontin.exe -ArgumentList '--selftest', "$env:RUNNER_TEMP/test.mkv" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out
           Get-Content $out
           if ($p.ExitCode -ne 0) { throw "autotest : code $($p.ExitCode)" }
+
+      - name: Vignettes et analyse audio (sans fenêtre)
+        continue-on-error: true
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP checks.txt
+          Start-Process dist/Strapontin/Strapontin.exe -ArgumentList '--vignettes', "$env:RUNNER_TEMP/test.mkv" -Wait -NoNewWindow -RedirectStandardOutput $out
+          Get-Content $out
+          Start-Process dist/Strapontin/Strapontin.exe -ArgumentList '--analyser', "$env:RUNNER_TEMP/test.mkv" -Wait -NoNewWindow -RedirectStandardOutput $out
+          Get-Content $out
 
       - name: Autotest dans la vraie fenêtre de lecture (capture d'écran)
         continue-on-error: true
@@ -152,7 +177,10 @@ jobs:
         run: |
           $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $iscc) { choco install innosetup -y --no-progress | Out-Null; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          & $iscc /Qp /DAppVersion=0.0.0-ci /DSourceDir=..\dist\Strapontin /DOutputDir=..\dist installer\Strapontin.iss
+          # une release : le nom que cherchent les mises à jour intégrées (UpdateFeed.InstallerName)
+          if ($env:STRAPONTIN_VERSION) { $v = $env:STRAPONTIN_VERSION; $name = "/FStrapontin-Setup-x64" } else { $v = "0.0.0-ci"; $name = "/FStrapontin-$v-Setup" }
+          & $iscc /Qp "/DAppVersion=$v" /DSourceDir=..\dist\Strapontin /DOutputDir=..\dist $name installer\Strapontin.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC : code $LASTEXITCODE" }
           Get-ChildItem dist/*.exe
 
       - uses: actions/upload-artifact@v4
@@ -160,6 +188,52 @@ jobs:
         with:
           name: Strapontin-Windows
           path: |
-            windows/dist/*-Setup.exe
+            windows/dist/Strapontin-*.exe
             windows/captures/*.png
           if-no-files-found: warn
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/win-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Strapontin-Windows
+          path: out
+
+      - name: Signer l'installeur
+        env:
+          # clé privée ECDSA P-256 (PEM) ; la clé publique correspondante est la variable STRAPONTIN_UPDATE_PUBLIC_KEY
+          WIN_UPDATE_PRIVATE_KEY: ${{ secrets.WIN_UPDATE_PRIVATE_KEY }}
+          PUBLIC_KEY: ${{ vars.STRAPONTIN_UPDATE_PUBLIC_KEY }}
+        run: |
+          set -eu
+          f=out/windows/dist/Strapontin-Setup-x64.exe
+          [ -f "$f" ] || f=$(find out -name Strapontin-Setup-x64.exe | head -1)
+          [ -n "$f" ] && [ -f "$f" ] || { echo "::error::installeur absent de l'artefact"; exit 1; }
+          [ -n "$WIN_UPDATE_PRIVATE_KEY" ] || { echo "::error::secret WIN_UPDATE_PRIVATE_KEY absent"; exit 1; }
+          mkdir -p dist && cp "$f" dist/
+          KEY="$RUNNER_TEMP/update-key.pem"
+          (umask 077; printf '%s\n' "$WIN_UPDATE_PRIVATE_KEY" > "$KEY")
+          openssl dgst -sha256 -sign "$KEY" -out dist/Strapontin-Setup-x64.exe.sig dist/Strapontin-Setup-x64.exe
+          rm -f "$KEY"
+          # vérifiée avec la clé publique compilée dans l'app, comme le fera l'app : sinon personne ne pourrait l'installer
+          printf '%s' "$PUBLIC_KEY" | base64 -d > "$RUNNER_TEMP/pub.der"
+          openssl dgst -sha256 -verify "$RUNNER_TEMP/pub.der" -keyform DER -signature dist/Strapontin-Setup-x64.exe.sig dist/Strapontin-Setup-x64.exe
+
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          V="${GITHUB_REF_NAME#win-v}"
+          awk -v v="$V" '$0 ~ "^## \\[?"v"\\]?" {on=1; next} /^## / && on {exit} on' windows/CHANGELOG.md > notes.md 2>/dev/null || true
+          [ -s notes.md ] || echo "Strapontin $V pour Windows." > notes.md
+          # jamais « latest » : le Mac lit son appcast dans la dernière release
+          gh release create "$GITHUB_REF_NAME" dist/Strapontin-Setup-x64.exe dist/Strapontin-Setup-x64.exe.sig \
+            --title "Strapontin $V pour Windows" --notes-file notes.md --latest=false

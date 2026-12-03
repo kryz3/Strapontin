@@ -86,6 +86,36 @@ public sealed class TorrentEngine : Observable
         }
     }
 
+    /// Windows ne laisse pas remplacer un programme en cours d'exécution : le démon (qui continue pendant une mise à
+    /// jour, ou pour partager) tourne depuis une copie du dossier engine dans les données, une par version du moteur.
+    /// L'installateur peut alors remplacer tout le dossier de l'app sans l'arrêter.
+    static string Staged(string shipped)
+    {
+        if (!OperatingSystem.IsWindows()) return shipped;
+        try
+        {
+            var src = Path.GetDirectoryName(shipped)!;
+            var files = Directory.GetFiles(src);
+            var stamp = files.Sum(f => new FileInfo(f).Length) ^ File.GetLastWriteTimeUtc(shipped).Ticks;
+            var root = Path.Combine(AppPaths.Data, "Engine");
+            var dest = Path.Combine(root, stamp.ToString("x"));
+            var exe = Path.Combine(dest, Path.GetFileName(shipped));
+            if (!File.Exists(exe))
+            {
+                var tmp = dest + ".tmp";
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+                Directory.CreateDirectory(tmp);
+                foreach (var f in files) File.Copy(f, Path.Combine(tmp, Path.GetFileName(f)));
+                Directory.Move(tmp, dest);
+            }
+            // les copies d'anciennes versions du moteur (celle qui tourne encore est verrouillée : elle reste)
+            foreach (var old in Directory.GetDirectories(root).Where(d => d != dest))
+                try { Directory.Delete(old, true); } catch (Exception) { }
+            return exe;
+        }
+        catch (Exception) { return shipped; }   // disque plein, droits… : depuis l'app, comme avant
+    }
+
     string Credentials()
     {
         var path = Path.Combine(ConfigDir, "rpc-password");
@@ -155,10 +185,11 @@ public sealed class TorrentEngine : Observable
             }
         }
 
-        if (DaemonBinary is not { } bin)
+        if (DaemonBinary is not { } shipped)
             throw new EngineException("Le moteur de téléchargement est absent de l'app. Réinstalle Strapontin, ou passe sur qBittorrent dans les réglages.");
         WriteSettings(password);
         UiThread.Post(() => Status = "Démarrage du moteur…");
+        var bin = Staged(shipped);
         var psi = new ProcessStartInfo(bin)
         {
             UseShellExecute = false,

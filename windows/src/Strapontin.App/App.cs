@@ -76,6 +76,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
     {
         var i = Array.IndexOf(args, "--selftest");
         if (i >= 0 && i + 1 < args.Length) return SelfTest.Headless(args[i + 1]);
+        // --analyser / --vignettes : contrôles sans fenêtre (comme sur Mac)
+        if (PlaybackCheck.Run(args) is { } code) return code;
         // ce que contient l'exe (pour la CI) : jamais les clés elles-mêmes
         if (args.Contains("--build-info")) { SelfTest.BuildInfo(); return 0; }
 

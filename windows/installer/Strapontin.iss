@@ -64,5 +64,6 @@ Filename: "{app}\Strapontin.exe"; Description: "{cm:LaunchProgram,Strapontin}"; 
 Filename: "{app}\Strapontin.exe"; Parameters: "--updated"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
-; le moteur de téléchargement intégré (et lui seul : pas un autre Transmission de la machine) s'arrête avant la suppression
-Filename: "powershell.exe"; Parameters: "-NoProfile -Command ""Get-Process transmission-daemon -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{app}\*' }} | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "StopEngine"
+; le moteur de téléchargement intégré (et lui seul : pas un autre Transmission de la machine) s'arrête avant la suppression ;
+; il tourne depuis sa copie dans les données de l'app (pour qu'une mise à jour puisse remplacer {app} sans l'arrêter)
+Filename: "powershell.exe"; Parameters: "-NoProfile -Command ""Get-Process transmission-daemon -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{app}\*' -or $_.Path -like '{localappdata}\Strapontin\Engine\*' }} | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "StopEngine"
