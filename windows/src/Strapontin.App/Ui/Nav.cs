@@ -32,7 +32,8 @@ sealed class Nav : Observable
     public TopTab Tab => tab;
     public IReadOnlyList<string> Stack => stack;
     /// Texte de la recherche, gardé quand on revient d'une fiche.
-    public string Search { get; set; } = "";
+    string search = "";
+    public string Search { get => search; set => Set(ref search, value); }
 
     /// Ctrl+F ou la loupe : le curseur dans le champ de recherche.
     public event Action? FocusSearch;

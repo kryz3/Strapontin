@@ -45,6 +45,17 @@ open:person:2037
 attendre:4
 snap:captures/13-personne.png
 back
+search:dune
+attendre:5
+snap:captures/16-recherche.png
+tab:foryou
+attendre:8
+snap:captures/17-pour-toi.png
+tab:home
+open:genre:movie:878
+attendre:5
+snap:captures/18-genre.png
+back
 attendre:2
 lire:The.Bear.S01E01.1080p.mkv
 attendre:6
