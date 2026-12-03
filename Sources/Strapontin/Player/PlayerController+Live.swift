@@ -273,7 +273,9 @@ extension PlayerController {
     func searchSubtitles() { searchSubtitles(languages: nil) }
 
     /// `languages` : à la place des langues des Réglages (épisode suivant : la langue choisie pour la série).
-    func searchSubtitles(languages: [String]?) {
+    /// `autoPick` : charger tout de suite le meilleur (épisode suivant). Sinon rien n'est téléchargé avant un clic :
+    /// chaque téléchargement compte dans le quota du jour d'OpenSubtitles.
+    func searchSubtitles(languages: [String]?, autoPick: Bool = false) {
         let s = AppSettings.shared
         let key = s.effectiveOpenSubtitlesKey
         guard !key.isEmpty else {
@@ -288,9 +290,8 @@ extension PlayerController {
         // le nom de la release (fichier et dossier du torrent) : pour préférer les sous-titres de la même version
         let (names, localFile, remote): ([String], URL?, URL?) = {
             guard let p = item?.path else { return ([], nil, nil) }
-            if p.hasPrefix("http://") || p.hasPrefix("https://") {
-                return ([], nil, item?.live == nil ? URL(string: p) : nil)
-            }
+            // flux réseau : pas d'empreinte (deux requêtes de plus pour un fichier ré-encodé qui ne correspond presque jamais)
+            if p.hasPrefix("http://") || p.hasPrefix("https://") { return ([], nil, nil) }
             guard FileManager.default.fileExists(atPath: p) else { return ([], nil, nil) }
             let u = URL(fileURLWithPath: p)
             return ([u.lastPathComponent, u.deletingLastPathComponent().lastPathComponent], u, nil)
@@ -322,8 +323,8 @@ extension PlayerController {
                 }
                 let r = OpenSubtitlesClient.merge(main, hashed: hashed, languages: langs, videoNames: names, videoFps: videoFps)
                 model.onlineSubs = r.isEmpty ? .message("Aucun sous-titre trouvé en \(langs.joined(separator: ", ")).") : .results(Array(r.prefix(15)))
-                // le meilleur est chargé et calé tout de suite ; les autres restent à un clic
-                if let best = r.first { pickOnlineSubtitle(best.id, result: best) }
+                // épisode suivant : le meilleur est chargé tout de suite ; sinon on attend un clic
+                if autoPick, let best = r.first { pickOnlineSubtitle(best.id, result: best) }
             } catch {
                 model.onlineSubs = .message("Recherche impossible : \(error.localizedDescription)")
             }

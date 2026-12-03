@@ -268,7 +268,7 @@ extension PlayerController {
     func restoreOnlineSubtitles(tracks: [Track]) {
         guard let k = currentTitle?.mediaKey, let lang = OnlineSubtitlePref.get(k) else { return }
         if tracks.contains(where: { $0.type == "sub" && !$0.traits.external && OnlineSubtitlePref.same(lang, $0.traits.language) }) { return }
-        searchSubtitles(languages: [lang])
+        searchSubtitles(languages: [lang], autoPick: true)
     }
 
     /// Un choix fait à la main dans le panneau (piste de la vidéo, ou « Désactivés ») remplace les sous-titres en ligne
