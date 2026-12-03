@@ -27,6 +27,16 @@ public sealed partial class App : Application, IXamlMetadataProvider
     protected override void OnLaunched(LaunchActivatedEventArgs e)
     {
         Resources.MergedDictionaries.Add(new XamlControlsResources());
+        // l'accent de Strapontin partout (boutons principaux, interrupteurs, curseurs…), comme .tint(Theme.accent) sur
+        // Mac, et non la couleur d'accent de Windows ; en thème sombre, les contrôles prennent surtout les teintes claires
+        foreach (var (key, c) in new[]
+        {
+            ("SystemAccentColor", Ui.Theme.Accent), ("SystemAccentColorLight1", Windows.UI.Color.FromArgb(255, 0xD9, 0x33, 0x4A)),
+            ("SystemAccentColorLight2", Ui.Theme.AccentText), ("SystemAccentColorLight3", Windows.UI.Color.FromArgb(255, 0xF7, 0x8A, 0x97)),
+            ("SystemAccentColorDark1", Windows.UI.Color.FromArgb(255, 0x8F, 0x0E, 0x25)), ("SystemAccentColorDark2", Windows.UI.Color.FromArgb(255, 0x6B, 0x0A, 0x1B)),
+            ("SystemAccentColorDark3", Windows.UI.Color.FromArgb(255, 0x47, 0x07, 0x12)),
+        })
+            Resources[key] = c;
         var i = Array.IndexOf(args, "--selftest-window");
         if (i >= 0 && i + 1 < args.Length)
         {
