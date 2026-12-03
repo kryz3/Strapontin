@@ -90,6 +90,12 @@ final class PlayerModel: ObservableObject {
     @Published var versions: [VersionOption] = []
     /// Sous-titres en ligne : recherche en cours, résultats, ou message.
     @Published var onlineSubs: OnlineSubs = .idle
+    /// Calage du sous-titre ajouté : décalage, vitesse, resynchro sur les voix.
+    @Published var subSync: SubSync?
+    /// Le sous-titre en ligne chargé en ce moment (coché dans la liste).
+    @Published var loadedOnlineSub: Int?
+    /// Décalage affiché brièvement après un réglage au clavier.
+    @Published var subDelayShown: Double?
     /// Volume affiché brièvement après un réglage (↑ ↓, molette, curseur).
     @Published var volumeShown: Double?
     /// Son coupé (état de mpv).
@@ -133,6 +139,12 @@ final class PlayerController: NSObject, NSWindowDelegate {
     private var ownsWindow = false
     var queue: [PlayItem]
     var index = 0
+    /// Sous-titre ajouté (en ligne ou fichier) qu'on peut recaler : ses répliques d'origine, la copie qu'on lit,
+    /// le numéro de sa piste chez mpv et l'analyse du son en cours.
+    var syncCues: [SubtitleCue]?
+    var syncFile: URL?
+    var syncTrack: Int?
+    var syncTask: Task<Void, Never>?
     private var finishedCurrent = false
     var closing = false
     private var idleTimer: Timer?
@@ -386,6 +398,8 @@ final class PlayerController: NSObject, NSWindowDelegate {
         model.versions = []
         model.currentVersion = nil
         model.onlineSubs = .idle
+        model.loadedOnlineSub = nil
+        resetSubtitleSync()
         if item.live == nil { Task { await loadVersions() } }
         startThumbnails(item.path)
         let file = currentFile
@@ -558,6 +572,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
                 self.apply((saved.audio, saved.subtitle), to: tracks)
             }
             self.refreshTracks()
+            if self.index < self.queue.count, self.queue[self.index].live == nil { self.restoreOnlineSubtitles(tracks: tracks) }
         }
         player.chapters { [weak self] chapters, duration in
             guard let self, !self.closing, self.index < self.queue.count, self.queue[self.index].path == path else { return }
@@ -985,6 +1000,7 @@ extension PlayerController: PlayerActions {
         return nil
     }
     func select(_ track: Track?, type: String) {
+        if type == "sub", track?.traits.external != true { forgetOnlineSubtitles() }
         player.select(track, type: type)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.refreshTracks(); self.rememberTracks() }
     }
@@ -1055,6 +1071,9 @@ final class PlayerContainerView: NSView {
             case "n": if e.modifierFlags.contains(.shift) { c.playPrevious() } else { c.playNext() }
             case "e": c.toggleEpisodes()
             case "p" where e.modifierFlags.contains(.shift): c.toggleMini()
+            case "c" where !c.isLive: c.stepSubtitle(e.modifierFlags.contains(.shift) ? -1 : 1)
+            case "z" where !c.isLive: c.nudgeSubDelay(e.modifierFlags.contains(.shift) ? -1 : -0.1)
+            case "x" where !c.isLive: c.nudgeSubDelay(e.modifierFlags.contains(.shift) ? 1 : 0.1)
             case "a": c.cycle("audio")
             case "s": c.cycle("sub")
             case "i": c.toggleInfo()
