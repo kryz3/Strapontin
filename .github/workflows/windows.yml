@@ -142,7 +142,10 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP checks.txt
           Start-Process dist/Strapontin/Strapontin.exe -ArgumentList '--vignettes', "$env:RUNNER_TEMP/test.mkv" -Wait -NoNewWindow -RedirectStandardOutput $out
           Get-Content $out
-          Start-Process dist/Strapontin/Strapontin.exe -ArgumentList '--analyser', "$env:RUNNER_TEMP/test.mkv" -Wait -NoNewWindow -RedirectStandardOutput $out
+          # l'analyse du son demande au moins une minute : deux « épisodes » de 70 s
+          $env:PATH = "$env:FFMPEG_DIR;$env:PATH"
+          foreach ($n in 1, 2) { ffmpeg -loglevel error -f lavfi -i "sine=frequency=$(300 * $n):duration=70" -c:a aac -y "$env:RUNNER_TEMP/Serie.S01E0$n.mka" }
+          Start-Process dist/Strapontin/Strapontin.exe -ArgumentList '--analyser', "$env:RUNNER_TEMP/Serie.S01E01.mka", "$env:RUNNER_TEMP/Serie.S01E02.mka" -Wait -NoNewWindow -RedirectStandardOutput $out
           Get-Content $out
 
       - name: Autotest dans la vraie fenêtre de lecture (capture d'écran)

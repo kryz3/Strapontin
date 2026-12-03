@@ -8,7 +8,8 @@ namespace Strapontin.Services;
 public sealed class AppSettings : Observable
 {
     public static AppSettings Shared { get; } = new();
-    static readonly string FilePath = AppPaths.File("settings.json");
+    // une propriété : Shared (au-dessus) est construit avant les champs statiques déclarés après lui
+    static string FilePath => AppPaths.File("settings.json");
     readonly JsonObject raw;
     bool loading = true;
 
