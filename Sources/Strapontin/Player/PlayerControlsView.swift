@@ -30,6 +30,12 @@ protocol PlayerActions: AnyObject {
     /// Sous-titres en ligne (OpenSubtitles) : chercher, puis choisir.
     func searchSubtitles()
     func pickOnlineSubtitle(_ fileId: Int)
+    /// Calage du sous-titre : décalage à la main, vitesse (écart d'images/s), resynchro sur les voix.
+    func nudgeSubDelay(_ d: Double)
+    func stepSubtitle(_ n: Int)
+    func setSubRatio(_ ratio: Double)
+    func autoSyncSubtitle()
+    func resetSubTiming()
     func select(_ track: Track?, type: String)
     func toggleInfo()
     func setSpeed(_ s: Double)
@@ -126,6 +132,14 @@ struct PlayerControlsView: View {
             if model.showHelp { ShortcutsHelp(live: model.live != nil) { actions.toggleHelp() } }
             if let v = model.volumeShown {
                 Label(v == 0 ? "Son coupé" : "\(Int(v)) %", systemImage: VolumeControl.icon(volume: v, muted: false))
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 20)
+                    .transition(.opacity).allowsHitTesting(false)
+            }
+            if let d = model.subDelayShown {
+                Label("Sous-titres : " + SubDelayText.label(d), systemImage: "captions.bubble")
                     .font(.system(size: 13, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(.ultraThinMaterial, in: Capsule())
@@ -384,7 +398,8 @@ struct PlayerControlsView: View {
                         TracksPanel(audio: model.audioTracks, subs: model.subTracks, versions: model.versions,
                                     currentVersion: model.currentVersion, selectVersion: actions.selectVersion,
                                     addSubtitles: actions.addSubtitleFile, online: model.onlineSubs,
-                                    searchOnline: actions.searchSubtitles, pickOnline: actions.pickOnlineSubtitle) { t, type in actions.select(t, type: type) }
+                                    searchOnline: actions.searchSubtitles, pickOnline: actions.pickOnlineSubtitle,
+                                    sync: model.subSync, loadedOnline: model.loadedOnlineSub, syncActions: actions) { t, type in actions.select(t, type: type) }
                     }
                     VolumeControl(volume: model.volume, muted: model.muted, set: actions.setVolume, mute: actions.toggleMute)
                     Button(action: actions.toggleMini) {
@@ -427,14 +442,20 @@ struct TracksPanel: View {
     var online: OnlineSubs = .idle
     var searchOnline: (() -> Void)?
     var pickOnline: (Int) -> Void = { _ in }
+    /// Calage du sous-titre (films et épisodes, pas le direct).
+    var sync: SubSync?
+    var loadedOnline: Int?
+    weak var syncActions: PlayerActions?
     let select: (Track?, String) -> Void
 
     init(audio: [Track], subs: [Track], qualities: [ChannelVariant] = [], currentQuality: String? = nil,
          selectQuality: @escaping (String) -> Void = { _ in }, versions: [VersionOption] = [], currentVersion: String? = nil,
          selectVersion: @escaping (String) -> Void = { _ in }, addSubtitles: (() -> Void)? = nil,
          online: OnlineSubs = .idle, searchOnline: (() -> Void)? = nil, pickOnline: @escaping (Int) -> Void = { _ in },
+         sync: SubSync? = nil, loadedOnline: Int? = nil, syncActions: PlayerActions? = nil,
          select: @escaping (Track?, String) -> Void) {
         self.online = online; self.searchOnline = searchOnline; self.pickOnline = pickOnline
+        self.sync = sync; self.loadedOnline = loadedOnline; self.syncActions = syncActions
         self.audio = audio; self.subs = subs; self.qualities = qualities; self.currentQuality = currentQuality
         self.selectQuality = selectQuality; self.versions = versions; self.currentVersion = currentVersion
         self.selectVersion = selectVersion; self.addSubtitles = addSubtitles; self.select = select
@@ -489,6 +510,7 @@ struct TracksPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     if allowNone { row("Désactivés", selected: !tracks.contains(where: \.selected)) { select(nil, type) } }
                     ForEach(tracks) { t in row(t.label, selected: t.selected) { select(t, type) } }
+                    if type == "sub", let a = syncActions, tracks.contains(where: \.selected) { syncSection(a) }
                     if tracks.isEmpty && !allowNone { Text("Aucune piste").foregroundStyle(.secondary).padding(10) }
                     if type == "sub", let add = addSubtitles {
                         if tracks.isEmpty {
@@ -504,24 +526,93 @@ struct TracksPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Calage : décalage (− / +), vitesse si le sous-titre vient d'une vidéo à une autre cadence, calage sur les voix.
+    @ViewBuilder private func syncSection(_ a: PlayerActions) -> some View {
+        let s = sync ?? SubSync(canRetime: false)
+        Text("CALAGE").font(.system(size: 10, weight: .heavy)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 8)
+        HStack(spacing: 6) {
+            Button { a.nudgeSubDelay(-0.1) } label: { Image(systemName: "minus") }.help("Plus tôt de 0,1 s (Z ; ⇧Z : 1 s)")
+            Text(SubDelayText.label(s.total)).font(.system(size: 12, weight: .semibold).monospacedDigit()).frame(minWidth: 52)
+            Button { a.nudgeSubDelay(0.1) } label: { Image(systemName: "plus") }.help("Plus tard de 0,1 s (X ; ⇧X : 1 s)")
+            Spacer()
+            if s.total != 0 || s.ratio != 1 {
+                Button("Remettre") { a.resetSubTiming() }.buttonStyle(.link).font(.system(size: 11))
+            }
+        }
+        .buttonStyle(.borderless).padding(.horizontal, 10)
+        HStack(spacing: 10) {
+            Button("◀ Réplique d'avant") { a.stepSubtitle(-1) }
+                .help("Sous-titres en avance : au moment où la réplique est dite, affiche celle d'avant maintenant (⇧C)")
+            Button("Réplique suivante ▶") { a.stepSubtitle(1) }
+                .help("Sous-titres en retard : au moment où la réplique est dite, affiche la suivante maintenant (C)")
+        }
+        .buttonStyle(.link).font(.system(size: 11)).padding(.horizontal, 10)
+        if s.canRetime {
+            Menu {
+                ForEach(SubtitleAligner.ratios.indices, id: \.self) { i in
+                    let r = SubtitleAligner.ratios[i]
+                    Button((abs(r.ratio - s.ratio) < 1e-6 ? "✓ " : "") + r.label) { a.setSubRatio(r.ratio) }
+                }
+            } label: {
+                Text("Vitesse : " + SubtitleAligner.label(ratio: s.ratio)).font(.system(size: 12))
+            }
+            .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 10)
+            .help("Si l'écart grandit au fil du film : le sous-titre a été fait pour une vidéo à une autre cadence")
+            switch s.status {
+            case .analysing(let step):
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Écoute des voix…" + (step.map { " " + $0 } ?? "")).font(.system(size: 12))
+                }
+                    .padding(.horizontal, 10).padding(.top, 2)
+            case .done(let m), .failed(let m):
+                Text(m).font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Recaler sur les voix", action: a.autoSyncSubtitle).buttonStyle(.link).font(.system(size: 12)).padding(.horizontal, 10)
+            case .idle:
+                Button("Caler sur les voix", action: a.autoSyncSubtitle).buttonStyle(.link).font(.system(size: 12)).padding(.horizontal, 10)
+                    .help("Écoute le son et cale le sous-titre dessus, écart d'images/s compris")
+            }
+        }
+    }
+
     /// « Chercher en ligne » : les sous-titres du titre chez OpenSubtitles, langue préférée d'abord.
     @ViewBuilder private func onlineSection(_ search: @escaping () -> Void) -> some View {
         switch online {
         case .idle:
-            Button("Chercher en ligne…", action: search).buttonStyle(.link).font(.system(size: 12)).padding(.horizontal, 10).padding(.top, 4)
+            Button("Sous-titres en ligne", action: search).buttonStyle(.link).font(.system(size: 12)).padding(.horizontal, 10).padding(.top, 4)
         case .searching:
-            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Recherche…").font(.system(size: 12)) }.padding(10)
+            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Recherche du meilleur sous-titre…").font(.system(size: 12)) }.padding(10)
         case .message(let m):
             Text(m).font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 6)
                 .fixedSize(horizontal: false, vertical: true)
         case .results(let list):
             Text("EN LIGNE").font(.system(size: 10, weight: .heavy)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 8)
             ForEach(list) { r in
-                row("\(r.language.uppercased()) · \(r.release)" + (r.hearingImpaired ? " · SME" : "") + (r.machineTranslated ? " · traduction auto" : ""),
-                    selected: false) { pickOnline(r.id) }
-                    .help("\(r.release) — \(r.downloads) téléchargements")
+                row(Self.onlineLabel(r), selected: r.id == loadedOnline) { pickOnline(r.id) }
+                    .help(Self.onlineHelp(r))
             }
         }
+    }
+
+    /// « FR · Ce fichier · Film.2024.1080p… · SME » (découpé : sinon le compilateur peine à typer l'expression).
+    private static func onlineLabel(_ r: SubtitleResult) -> String {
+        var parts = [r.language.uppercased()]
+        if r.hashMatch { parts.append("Ce fichier") }
+        parts.append(r.release)
+        if r.hearingImpaired { parts.append("SME") }
+        if r.machineTranslated { parts.append("traduction auto") }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func onlineHelp(_ r: SubtitleResult) -> String {
+        var parts = [r.release, "\(r.downloads) téléchargements"]
+        if r.hashMatch { parts.append("envoyé pour exactement ce fichier") }
+        if let f = r.fps {
+            let fps = String(format: "%.3f", f).replacingOccurrences(of: ".", with: ",")
+            parts.append("fait pour \(fps) i/s")
+        }
+        return parts.joined(separator: " — ")
     }
 
     private func row(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -696,7 +787,9 @@ struct ShortcutsHelp: View {
             r += [("↑ ↓", "Chaîne précédente / suivante"), ("0–9", "Aller à une chaîne"), ("⌫", "Chaîne d'avant"), ("*", "Favori")]
         } else {
             r += [("↑ ↓", "Volume"), ("[ ] =", "Plus lent, plus vite, vitesse normale"), ("N / ⇧N", "Épisode suivant / précédent"),
-                  ("E", "Tous les épisodes"), ("Entrée", "Passer l'intro, lancer l'épisode suivant")]
+                  ("E", "Tous les épisodes"), ("Entrée", "Passer l'intro, lancer l'épisode suivant"),
+                  ("Z / X", "Sous-titres plus tôt / plus tard de 0,1 s (⇧ : 1 s)"),
+                  ("C / ⇧C", "Caler sur la réplique qu'on entend : la suivante / celle d'avant")]
         }
         r += [("M", "Couper / remettre le son"), ("A / S", "Piste audio / sous-titres suivants"), ("F", "Plein écran"),
               ("⇧P", "Mini-lecteur"), ("I", "Informations"), ("Échap", "Fermer")]

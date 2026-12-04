@@ -9,6 +9,12 @@ public struct SubtitleResult: Identifiable, Hashable, Sendable {
     public var downloads: Int
     public var hearingImpaired: Bool
     public var machineTranslated: Bool
+    /// Envoyé pour exactement ce fichier (même empreinte) : calé d'office.
+    public var hashMatch: Bool = false
+    /// Ressemblance du nom de release avec celui de la vidéo (voir `ReleaseSimilarity`).
+    public var similarity: Double = 0
+    /// Cadence de la vidéo pour laquelle il a été fait (images/s), si l'API la donne.
+    public var fps: Double? = nil
 }
 
 public final class OpenSubtitlesClient: @unchecked Sendable {
@@ -45,7 +51,7 @@ public final class OpenSubtitlesClient: @unchecked Sendable {
 
     /// Recherche : `tmdbId` pour un film, `parentTmdbId` + saison + épisode pour un épisode, sinon `query`.
     public func search(tmdbId: Int? = nil, parentTmdbId: Int? = nil, season: Int? = nil, episode: Int? = nil,
-                       query: String? = nil, languages: [String]) async throws -> [SubtitleResult] {
+                       query: String? = nil, videoNames: [String] = [], languages: [String]) async throws -> [SubtitleResult] {
         var c = URLComponents(string: Self.base + "/subtitles")!
         var items = [URLQueryItem(name: "languages", value: languages.joined(separator: ","))]
         if let p = parentTmdbId {
@@ -60,7 +66,28 @@ public final class OpenSubtitlesClient: @unchecked Sendable {
         c.queryItems = items.sorted { $0.name < $1.name }   // l'API préfère les paramètres triés (cache)
         let (d, resp) = try await session.data(for: request(c.url!))
         if let code = (resp as? HTTPURLResponse)?.statusCode, code != 200 { throw Failure.http(code) }
-        return Self.rank(Self.parseSearch(d), languages: languages)
+        return Self.rank(Self.parseSearch(d), languages: languages, videoNames: videoNames)
+    }
+
+    /// Recherche par empreinte du fichier seule (voir `OpenSubtitlesHash`) : les sous-titres envoyés pour ce fichier
+    /// précis. Faite à part de la recherche par titre, pour ne rien perdre si aucun ne correspond.
+    public func search(moviehash: String, languages: [String]) async throws -> [SubtitleResult] {
+        var c = URLComponents(string: Self.base + "/subtitles")!
+        c.queryItems = [URLQueryItem(name: "languages", value: languages.joined(separator: ",")),
+                        URLQueryItem(name: "moviehash", value: moviehash)].sorted { $0.name < $1.name }
+        let (d, resp) = try await session.data(for: request(c.url!))
+        if let code = (resp as? HTTPURLResponse)?.statusCode, code != 200 { throw Failure.http(code) }
+        return Self.parseSearch(d, hashSearch: true)
+    }
+
+    /// Les résultats par titre, enrichis de ceux trouvés par empreinte (marqués), puis triés.
+    public static func merge(_ main: [SubtitleResult], hashed: [SubtitleResult], languages: [String],
+                             videoNames: [String] = [], videoFps: Double? = nil) -> [SubtitleResult] {
+        let matched = Set(hashed.filter(\.hashMatch).map(\.id))
+        var all = main.map { r -> SubtitleResult in var r = r; if matched.contains(r.id) { r.hashMatch = true }; return r }
+        let known = Set(all.map(\.id))
+        all += hashed.filter { $0.hashMatch && !known.contains($0.id) }
+        return rank(all, languages: languages, videoNames: videoNames, videoFps: videoFps)
     }
 
     /// Le fichier choisi : son contenu (SRT le plus souvent) et son nom.
@@ -76,7 +103,9 @@ public final class OpenSubtitlesClient: @unchecked Sendable {
         return (file, (j["file_name"] as? String) ?? "\(fileId).srt")
     }
 
-    public static func parseSearch(_ data: Data) -> [SubtitleResult] {
+    /// `hashSearch` : réponse d'une recherche par empreinte ; un résultat compte comme « fait pour ce fichier » sauf si
+    /// l'API dit le contraire (`moviehash_match` à false).
+    public static func parseSearch(_ data: Data, hashSearch: Bool = false) -> [SubtitleResult] {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let list = root["data"] as? [[String: Any]] else { return [] }
         return list.compactMap { item in
@@ -86,16 +115,34 @@ public final class OpenSubtitlesClient: @unchecked Sendable {
                                   release: (a["release"] as? String) ?? (file["file_name"] as? String) ?? "",
                                   downloads: (a["download_count"] as? Int) ?? 0,
                                   hearingImpaired: (a["hearing_impaired"] as? Bool) ?? false,
-                                  machineTranslated: ((a["machine_translated"] as? Bool) ?? false) || ((a["ai_translated"] as? Bool) ?? false))
+                                  machineTranslated: ((a["machine_translated"] as? Bool) ?? false) || ((a["ai_translated"] as? Bool) ?? false),
+                                  hashMatch: (a["moviehash_match"] as? Bool) ?? hashSearch,
+                                  fps: (a["fps"] as? Double).flatMap { $0 > 1 ? $0 : nil })
         }
     }
 
-    /// Langue préférée d'abord, puis traductions humaines, puis les plus téléchargés.
-    public static func rank(_ list: [SubtitleResult], languages: [String]) -> [SubtitleResult] {
-        list.sorted { a, b in
+    /// Langue préférée d'abord, puis ceux faits pour ce fichier (empreinte), puis traductions humaines, puis ceux faits
+    /// pour la même cadence que la vidéo (rien à étirer), puis la release la plus proche, puis les plus téléchargés.
+    public static func rank(_ list: [SubtitleResult], languages: [String], videoNames: [String] = [],
+                            videoFps: Double? = nil) -> [SubtitleResult] {
+        func sameFps(_ r: SubtitleResult) -> Bool {
+            guard let v = videoFps, let f = r.fps else { return false }
+            return SubtitleAligner.ratio(subtitleFps: f, videoFps: v) == 1
+        }
+        let scored = list.map { r -> SubtitleResult in
+            var r = r
+            r.similarity = ReleaseSimilarity.score(subtitle: r.release, videos: videoNames)
+            return r
+        }
+        return scored.sorted { a, b in
             let la = languages.firstIndex(of: a.language) ?? Int.max, lb = languages.firstIndex(of: b.language) ?? Int.max
             if la != lb { return la < lb }
+            if a.hashMatch != b.hashMatch { return a.hashMatch }
             if a.machineTranslated != b.machineTranslated { return !a.machineTranslated }
+            if sameFps(a) != sameFps(b) { return sameFps(a) }
+            // par paliers entiers : les petites différences laissent le dernier mot aux téléchargements
+            let sa = a.similarity.rounded(.down), sb = b.similarity.rounded(.down)
+            if sa != sb { return sa > sb }
             return a.downloads > b.downloads
         }
     }
