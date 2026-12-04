@@ -75,6 +75,21 @@ final class PreferencesTests: XCTestCase {
         XCTAssertEqual(order(.vf, .fullHD, pinned: "FR| Film HD VF").first, "FR| Film HD VF", "la version choisie pour ce titre d'abord")
     }
 
+    func testStreamOrderCountryPrefix() {
+        // How I Met Your Mother chez le fournisseur : six versions sans mention de langue, seul le pays les distingue
+        let names = ["IT| How I Met Your Mother", "SW| How I Met Your Mother", "FR| How I Met Your Mother",
+                     "AR| How I Met Your Mother", "EN| How I Met Your Mother"]
+        func order(_ l: LanguagePref) -> [String] {
+            StreamRank.order(names, name: { $0 }, label: { $0 }, language: l, quality: .fullHD)
+        }
+        XCTAssertEqual(order(.vf).first, "FR| How I Met Your Mother")
+        XCTAssertEqual(order(.vf)[1], "EN| How I Met Your Mother", "l'anglais avant les autres langues étrangères")
+        XCTAssertEqual(order(.vostfr).last, "AR| How I Met Your Mother")
+        // les libellés des sources (« Streaming · 🇮🇹 ») ne gardent que le drapeau
+        let labels = ["Streaming · 🇮🇹", "Streaming · 🇫🇷"]
+        XCTAssertEqual(StreamRank.order(labels, name: { $0 }, label: { $0 }, language: .vf, quality: .fullHD).first, "Streaming · 🇫🇷")
+    }
+
     func testStreamLanguageDetection() {
         XCTAssertEqual(StreamRank.language(of: "FR| Pioneer One VOSTFR"), .vostfr)
         XCTAssertEqual(StreamRank.language(of: "Film (2020) MULTi 1080p"), .multi)

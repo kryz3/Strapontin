@@ -101,6 +101,13 @@ public enum StreamRank {
         return nil
     }
 
+    /// Rang d'une version sans mention de langue mais marquée d'un pays non francophone ; nil sinon.
+    static func foreignRank(_ name: String, count: Int) -> Double? {
+        guard let c = IPTVCountry.prefixCountry(name) else { return nil }
+        if ["FR", "BE", "CH", "LU", "MC", "CA"].contains(c) { return nil }
+        return ["EN", "US", "GB", "AU", "IE", "NZ"].contains(c) ? Double(count) : Double(count) + 0.5
+    }
+
     static func target(_ q: QualityChoice) -> ChannelName.Quality {
         switch q {
         case .hd720: .hd
@@ -117,7 +124,9 @@ public enum StreamRank {
             let n = name(x)
             let pin = pinned != nil && label(x) == pinned ? 0 : 1
             // sans mention, une version française du catalogue : comptée comme VF, après les versions étiquetées
+            // une version d'un autre pays (« IT| », « 🇩🇪 ») : en dernier, l'anglais avant les autres langues
             let lr: Double = StreamRank.language(of: n).flatMap { langs.firstIndex(of: $0) }.map(Double.init)
+                ?? foreignRank(n, count: langs.count)
                 ?? (language == .vf ? 1.5 : Double(langs.count) - 0.5)
             let q = ChannelName.parse(n).quality
             let qs = q == t ? 0 : (q > t ? 1 : 2 + (t.rawValue - q.rawValue))

@@ -79,6 +79,21 @@ public enum IPTVCountry {
         return nil
     }
 
+    /// Le pays en tête d'un nom de version (« IT| Titre », « EN - Titre », drapeau) ; « EN » pour l'anglais.
+    public static func prefixCountry(_ name: String) -> String? {
+        let t = name.trimmingCharacters(in: .whitespaces)
+        if let i = t.firstIndex(where: { "|:".contains($0) }), t.distance(from: t.startIndex, to: i) <= 5 {
+            let head = fold(String(t[..<i]).trimmingCharacters(in: CharacterSet(charactersIn: " [(")))
+            if head == "EN" || head == "ENG" { return "EN" }
+            // « SW| », « GE| » : les fournisseurs ont leurs propres codes, tous comptent comme un pays
+            if (2...3).contains(head.count), head.allSatisfy({ $0.isLetter }), !noise.contains(head) {
+                return code(token: head, alone: true) ?? head
+            }
+        }
+        if let c = stripPrefix(t).0 { return c }
+        return flagCode(t)
+    }
+
     private static func flagCode(_ s: String) -> String? {
         let scalars = Array(s.unicodeScalars)
         for i in scalars.indices.dropLast() {
