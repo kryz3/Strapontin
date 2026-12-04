@@ -362,6 +362,7 @@ struct EpisodeRow: View {
                      subtitle: PlayItem(stream: v.url, title: media.title, key: titleKey).subtitle, progressKey: streamKey(v))
     }
     private var file: MediaFile? { snap.files[episode] }
+    private var streamable: Bool { SeriesStreams.of(series.tmdbId).episode(season: snap.season, episode: episode) != nil }
     private var link: String { EpisodeLink.value(series.tmdbId, snap.season, episode) }
 
     var body: some View {
@@ -377,7 +378,7 @@ struct EpisodeRow: View {
             .buttonStyle(.plain)
             VStack(alignment: .trailing, spacing: 8) {
                 trailing
-                if case .owned = status {} else if SeriesStreams.of(series.tmdbId).episode(season: snap.season, episode: episode) != nil {
+                if case .owned = status {} else if streamable {
                     PlaySourceButton(key: titleKey, title: media.title, titles: [media.title, media.originalTitle ?? ""], year: media.year, compact: true)
                 }
             }
@@ -489,7 +490,8 @@ struct EpisodeRow: View {
         case .unavailable:
             quiet("Rien à télécharger")
         case .unknown:
-            if !tracker.configured {
+            // regardable en streaming : la recherche de téléchargement (ratée ou en cours) n'a pas à occuper la place
+            if !tracker.configured || streamable {
                 quiet("")
             } else if series.releaseErrors[snap.season] != nil {
                 quiet("Non vérifié")
