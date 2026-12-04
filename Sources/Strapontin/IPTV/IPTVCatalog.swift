@@ -160,14 +160,30 @@ final class SeriesStreams: ObservableObject {
     @Published private(set) var refs: [VODRef] = []
 
     func load(tmdbId: Int, titles: [String], year: Int?) async {
-        guard ref == nil else { return }
-        let all = IPTVVOD.find(.tv, tmdbId: tmdbId, titles: titles, year: year)
-        guard let r = all.first else { return }
-        refs = all
-        ref = r
-        await IPTVStore.shared.loadEpisodes(r)
-        objectWillChange.send()
+        if refs.isEmpty {
+            let all = IPTVVOD.find(.tv, tmdbId: tmdbId, titles: titles, year: year)
+            guard let r = all.first else { return }
+            refs = all
+            ref = r
+        }
+        // la version préférée d'abord, puis les autres langues : un épisode absent de l'une (ou une version
+        // dont le serveur ne répond pas) se trouve dans une autre
+        let store = IPTVStore.shared
+        for r in refs {
+            await store.loadEpisodes(r)
+            objectWillChange.send()
+        }
+        func found() -> VODRef? { refs.first { !(store.episodes[$0.id] ?? []).isEmpty } }
+        if found() == nil, !retrying, !Task.isCancelled {
+            // aucune version n'a répondu : un nouvel essai un peu plus tard, tant que la fiche est ouverte
+            retrying = true
+            defer { retrying = false }
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            if !Task.isCancelled { for r in refs { await store.loadEpisodes(r); objectWillChange.send() } }
+        }
+        if let first = found(), first.id != ref?.id { ref = first }
     }
+    private var retrying = false
 
     /// Un épisode dans une version précise (ses épisodes sont demandés au besoin).
     func episode(season: Int, episode: Int, in r: VODRef) async -> VODEpisode? {
@@ -175,8 +191,12 @@ final class SeriesStreams: ObservableObject {
         return IPTVStore.shared.episodes[r.id]?.first { $0.season == season && $0.episode == episode }
     }
 
+    /// L'épisode dans la version retenue, sinon dans n'importe quelle autre version de la série.
     func episode(season: Int, episode: Int) -> VODEpisode? {
-        guard let r = ref else { return nil }
-        return IPTVStore.shared.episodes[r.id]?.first { $0.season == season && $0.episode == episode }
+        let store = IPTVStore.shared
+        for r in (ref.map { [$0] } ?? []) + refs {
+            if let e = store.episodes[r.id]?.first(where: { $0.season == season && $0.episode == episode }) { return e }
+        }
+        return nil
     }
 }

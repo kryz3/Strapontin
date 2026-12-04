@@ -43,6 +43,9 @@ final class IPTVStore: ObservableObject {
     @Published private(set) var vodLoading = false
     /// Épisodes déjà demandés (séries Xtream), par référence.
     @Published private(set) var episodes: [String: [VODEpisode]] = [:]
+    /// Versions dont la liste d'épisodes n'a pas pu être lue (date de l'échec), pour la redemander.
+    private var episodesFailed: [String: Date] = [:]
+    private var episodesLoading: [String: Task<Void, Never>] = [:]
     /// Programme court (Xtream get_short_epg) des chaînes affichées.
     @Published private(set) var shortEPG: [String: [ProgramGuide.Program]] = [:]
 
@@ -571,10 +574,33 @@ final class IPTVStore: ObservableObject {
 
     /// Épisodes d'une série : get_series_info à l'ouverture (Xtream), sinon les lignes de la playlist.
     func loadEpisodes(_ r: VODRef) async {
-        guard episodes[r.id] == nil else { return }
-        if let sid = r.stream, r.kind == .series, let p = xtreamPlaylist, let account = xtreamAccount,
-           let d = try? await Self.data(account.api("get_series_info", ["series_id": String(sid)]), p) {
-            episodes[r.id] = XtreamParser.episodes(d, account: account)
+        // une demande ratée (serveur lent, coupure) ne bloque pas la série jusqu'au relancement : on redemande
+        // après un court délai, et deux demandes simultanées pour la même version n'en font qu'une
+        if episodes[r.id] != nil {
+            guard let t = episodesFailed[r.id], Date().timeIntervalSince(t) > 15 else { return }
+        }
+        if let running = episodesLoading[r.id] { await running.value; return }
+        let task = Task { await fetchEpisodes(r) }
+        episodesLoading[r.id] = task
+        await task.value
+        episodesLoading[r.id] = nil
+    }
+
+    private func fetchEpisodes(_ r: VODRef) async {
+        if let sid = r.stream, r.kind == .series, let p = xtreamPlaylist, let account = xtreamAccount {
+            for attempt in 0..<2 {
+                if attempt > 0 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
+                if let d = try? await Self.data(account.api("get_series_info", ["series_id": String(sid)]), p) {
+                    let list = XtreamParser.episodes(d, account: account)
+                    if !list.isEmpty {
+                        episodes[r.id] = list; episodesFailed[r.id] = nil
+                        return
+                    }
+                }
+            }
+            // échec : liste vide pour l'affichage, mais notée pour être redemandée
+            if episodes[r.id]?.isEmpty ?? true { episodes[r.id] = [] }
+            episodesFailed[r.id] = Date()
             return
         }
         episodes[r.id] = vodLookup.episodes(of: r).compactMap { e in
