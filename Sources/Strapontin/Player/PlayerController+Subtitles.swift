@@ -72,15 +72,21 @@ extension PlayerController {
         rememberSyncTrack()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.refreshTracks() }
         guard auto, syncCues != nil else { return }
-        videoFrameRate { [weak self] videoFps in
-            guard let self, let cues = self.syncCues else { return }
+        let stream = index < queue.count && queue[index].path.contains("://")
+        let file = syncFile
+        videoFrameRate(retry: true) { [weak self] videoFps in
+            // toujours le même sous-titre (la cadence a pu arriver quelques secondes plus tard)
+            guard let self, self.syncFile == file, let cues = self.syncCues else { return }
             // cadences, puis durée : la dernière réplique doit tomber avant la fin de la vidéo
             let candidates = SubtitleAligner.plausible(SubtitleAligner.candidates(subtitleFps: subtitleFps, videoFps: videoFps),
                                                        cues: cues, videoDuration: self.model.duration)
             // vitesse d'origine exclue (cadences, ou durée) : la plus probable est appliquée tout de suite. Rien d'autre :
             // sur de vrais flux IPTV, la vitesse suffit, et l'écoute automatique dérangeait un calage déjà juste.
             // L'écoute reste à la main (« Caler sur les voix »).
-            guard !candidates.contains(1), let r = candidates.first else { return }
+            // Streaming en 25 i/s avec un sous-titre de cadence inconnue : 23,976 → 25 d'office (choix de pj, 2026-12-05) ;
+            // la plupart des sous-titres sont faits pour du 23,976 (BluRay, WEB), les flux européens sont accélérés à 25.
+            let pal = stream && subtitleFps == nil && videoFps.flatMap(SubtitleAligner.standardFps) == 25
+            guard let r = candidates.first, !candidates.contains(1) || (pal && r != 1) else { return }
             self.writeSync(offset: 0, ratio: r)
             var text = "Vitesse ajustée : " + SubtitleAligner.label(ratio: r)
             if let v = videoFps.flatMap(SubtitleAligner.standardFps) {
@@ -92,10 +98,18 @@ extension PlayerController {
     }
 
     /// Cadence de la vidéo : celle du conteneur, sinon celle que mpv mesure au décodage (flux sans l'information).
-    func videoFrameRate(_ done: @escaping (Double?) -> Void) {
+    /// `retry` : pas encore de cadence (flux qui démarre), on redemande une fois quelques secondes plus tard.
+    func videoFrameRate(retry: Bool = false, _ done: @escaping (Double?) -> Void) {
         player.get("container-fps") { [weak self] v in
             if let f = v.flatMap(Double.init), f > 1 { done(f); return }
-            self?.player.get("estimated-vf-fps") { done($0.flatMap(Double.init).flatMap { $0 > 1 ? $0 : nil }) }
+            self?.player.get("estimated-vf-fps") { e in
+                if let f = e.flatMap(Double.init), f > 1 { done(f); return }
+                guard retry else { done(nil); return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                    guard let self else { done(nil); return }
+                    self.videoFrameRate(retry: false, done)
+                }
+            }
         }
     }
 
