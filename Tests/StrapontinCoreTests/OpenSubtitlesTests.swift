@@ -169,4 +169,19 @@ final class SubtitleSyncTests: XCTestCase {
         XCTAssertTrue(SubtitleAligner.plausible([1], cues: credited, videoDuration: 1243.87).contains(1))
         XCTAssertTrue(SubtitleAligner.plausible(SubtitleAligner.ratios.map(\.ratio), cues: credited, videoDuration: 1243.87).contains(1))
     }
+
+    /// La durée de la vidéo contre celle de TMDb : accélérée à 25 i/s (≈ −4 %), d'origine, ou on ne sait pas.
+    func testPaceFromRuntime() {
+        // How I Met Your Mother S06E01 en IPTV : 20:43,87 pour 22 min annoncées → accélérée
+        XCTAssertEqual(SubtitleAligner.pace(videoDuration: 1243.87, runtimeMinutes: 22), .accelerated)
+        // film de 2 h : 1:55:05 accéléré, 2:00:20 d'origine
+        XCTAssertEqual(SubtitleAligner.pace(videoDuration: 6905, runtimeMinutes: 120), .accelerated)
+        XCTAssertEqual(SubtitleAligner.pace(videoDuration: 7220, runtimeMinutes: 120), .original)
+        // épisode de 21:37 pour 22 min annoncées : dans les deux fourchettes, on ne conclut pas
+        XCTAssertNil(SubtitleAligner.pace(videoDuration: 1297, runtimeMinutes: 22))
+        // durée inconnue, trop courte, ou sans rapport (montage différent)
+        XCTAssertNil(SubtitleAligner.pace(videoDuration: 1243.87, runtimeMinutes: nil))
+        XCTAssertNil(SubtitleAligner.pace(videoDuration: 200, runtimeMinutes: 22))
+        XCTAssertNil(SubtitleAligner.pace(videoDuration: 3000, runtimeMinutes: 22))
+    }
 }

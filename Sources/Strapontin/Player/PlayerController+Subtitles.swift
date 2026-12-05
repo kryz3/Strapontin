@@ -75,26 +75,63 @@ extension PlayerController {
         let stream = index < queue.count && queue[index].path.contains("://")
         let file = syncFile
         videoFrameRate(retry: true) { [weak self] videoFps in
-            // toujours le même sous-titre (la cadence a pu arriver quelques secondes plus tard)
-            guard let self, self.syncFile == file, let cues = self.syncCues else { return }
-            // cadences, puis durée : la dernière réplique doit tomber avant la fin de la vidéo
-            let candidates = SubtitleAligner.plausible(SubtitleAligner.candidates(subtitleFps: subtitleFps, videoFps: videoFps),
-                                                       cues: cues, videoDuration: self.model.duration)
-            // vitesse d'origine exclue (cadences, ou durée) : la plus probable est appliquée tout de suite. Rien d'autre :
-            // sur de vrais flux IPTV, la vitesse suffit, et l'écoute automatique dérangeait un calage déjà juste.
-            // L'écoute reste à la main (« Caler sur les voix »).
-            // Streaming en 25 i/s avec un sous-titre de cadence inconnue : 23,976 → 25 d'office (choix de pj, 2026-12-05) ;
-            // la plupart des sous-titres sont faits pour du 23,976 (BluRay, WEB), les flux européens sont accélérés à 25.
-            let pal = stream && subtitleFps == nil && videoFps.flatMap(SubtitleAligner.standardFps) == 25
-            guard let r = candidates.first, !candidates.contains(1) || (pal && r != 1) else { return }
-            self.writeSync(offset: 0, ratio: r)
-            var text = "Vitesse ajustée : " + SubtitleAligner.label(ratio: r)
-            if let v = videoFps.flatMap(SubtitleAligner.standardFps) {
-                text += " (vidéo en " + String(format: "%.3f", v).replacingOccurrences(of: ".", with: ",")
-                    .replacingOccurrences(of: ",000", with: "") + " i/s)"
+            guard let self else { return }
+            Task { @MainActor [weak self] in
+                // durée annoncée par TMDb (épisode, sinon série ; film) : la vidéo est-elle accélérée à 25 i/s ?
+                let runtime = await self?.expectedRuntime()
+                guard let self, self.syncFile == file, let cues = self.syncCues else { return }
+                self.autoRetime(cues: cues, subtitleFps: subtitleFps, videoFps: videoFps, stream: stream, runtime: runtime)
             }
-            self.model.subSync?.status = .done(text)
         }
+    }
+
+    /// Règle la vitesse d'un sous-titre qui vient d'être chargé, sans écoute des voix.
+    private func autoRetime(cues: [SubtitleCue], subtitleFps: Double?, videoFps: Double?, stream: Bool, runtime: Int?) {
+        let v = videoFps.flatMap(SubtitleAligner.standardFps)
+        let byFps = SubtitleAligner.candidates(subtitleFps: subtitleFps, videoFps: videoFps)
+        // cadences, puis durée : la dernière réplique doit tomber avant la fin de la vidéo
+        let candidates = SubtitleAligner.plausible(byFps, cues: cues, videoDuration: model.duration)
+        // le sous-titre déborde de la vidéo à vitesse normale : preuve directe, elle passe avant tout
+        let overruns = byFps.contains(1) && !candidates.contains(1)
+        // vidéo en 25 i/s : sa durée contre celle de TMDb dit si elle a été accélérée (≈ −4 %) ou non
+        let pace = v == 25 ? SubtitleAligner.pace(videoDuration: model.duration, runtimeMinutes: runtime) : nil
+        let r: Double
+        if overruns, let first = candidates.first {
+            r = first
+        } else if pace == .original {
+            // même durée que l'original : images dupliquées, pas d'accélération ; rien à étirer
+            return
+        } else if pace == .accelerated, let first = candidates.first(where: { $0 < 1 }) {
+            r = first   // 23,976 → 25 en premier
+        } else {
+            // vitesse d'origine exclue par les cadences : la plus probable. Streaming en 25 i/s avec un sous-titre de
+            // cadence inconnue et une durée qui ne tranche pas : 23,976 → 25 d'office (choix de pj, 2026-12-05) ;
+            // la plupart des sous-titres sont faits pour du 23,976 (BluRay, WEB), les flux européens sont accélérés à 25.
+            // Rien d'autre : sur de vrais flux IPTV, la vitesse suffit (l'écoute reste à la main, « Caler sur les voix »).
+            let pal = stream && subtitleFps == nil && v == 25
+            guard let first = candidates.first, !candidates.contains(1) || (pal && first != 1) else { return }
+            r = first
+        }
+        writeSync(offset: 0, ratio: r)
+        var text = "Vitesse ajustée : " + SubtitleAligner.label(ratio: r)
+        if let v {
+            text += " (vidéo en " + String(format: "%.3f", v).replacingOccurrences(of: ".", with: ",")
+                .replacingOccurrences(of: ",000", with: "") + " i/s"
+            if pace == .accelerated { text += ", accélérée d'après sa durée" }
+            text += ")"
+        }
+        model.subSync?.status = .done(text)
+    }
+
+    /// Durée annoncée par TMDb pour le titre en cours, en minutes : l'épisode, sinon la durée type de la série ; le film.
+    private func expectedRuntime() async -> Int? {
+        guard let t = currentTitle else { return nil }
+        let s = AppSettings.shared
+        guard !s.effectiveTMDbKey.isEmpty else { return nil }
+        let c = TMDbClient(key: s.effectiveTMDbKey, language: s.tmdbLanguage, omdbKey: s.omdbKey)
+        if let e = t.episode, let m = await c.seasonEpisodes(tvId: t.tmdbId, season: e.season)[e.episode]?.runtime { return m }
+        if let m = TitleArt.shared.media(t.mediaKey)?.runtime { return m }
+        return try? await c.details(t.kind, id: t.tmdbId).runtime
     }
 
     /// Cadence de la vidéo : celle du conteneur, sinon celle que mpv mesure au décodage (flux sans l'information).

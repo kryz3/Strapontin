@@ -247,6 +247,23 @@ public enum SubtitleAligner {
         return ok.isEmpty ? ratios : ok
     }
 
+    /// Ce que dit la durée de la vidéo comparée à celle annoncée par TMDb (en minutes, arrondie et parfois
+    /// approximative) : version accélérée de 23,976/24 à 25 i/s (environ 4 % plus courte), version d'origine, ou on ne
+    /// sait pas. Tolérance : 1 min, ou 1,5 % pour un film ; quand la durée tombe dans les deux fourchettes (épisodes
+    /// courts, durée TMDb approximative), on ne conclut rien.
+    public enum Pace: Equatable, Sendable { case accelerated, original }
+
+    public static func pace(videoDuration: Double, runtimeMinutes: Int?) -> Pace? {
+        guard let m = runtimeMinutes, m >= 10, videoDuration > 300 else { return nil }
+        let expected = Double(m) * 60
+        let tol = max(60, expected * 0.015)
+        let speedup = (24000.0 / 1001) / 25
+        let original = abs(videoDuration - expected) <= tol
+        let accelerated = abs(videoDuration - expected * speedup) <= tol * speedup
+        if original == accelerated { return nil }
+        return accelerated ? .accelerated : .original
+    }
+
     /// Décalage maximal cherché : 5 % de la durée, entre 30 s et 2 min. Au-delà, ce n'est plus un décalage mais un
     /// autre montage, et un « calage » à 2 min 39 sur un épisode de 20 min est forcément faux.
     public static func maxOffset(videoDuration: Double) -> Double {
