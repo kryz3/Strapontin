@@ -111,7 +111,7 @@ final class MyPrefs: ObservableObject {
         if let q = c?.quality { parts.append(q.rawValue) }
         if let t = SeriesTracks.get(key) {
             if let a = t.audio?.language { parts.append("audio \(a)") }
-            if let s = t.subtitle?.language { parts.append("sous-titres \(s)") } else if t.subtitle == nil, t.audio != nil { parts.append("sans sous-titres") }
+            if let s = t.subtitle?.language { parts.append("sous-titres \(s)") } else if t.subtitleOff == true { parts.append("sans sous-titres") }
         }
         guard !parts.isEmpty else { return nil }
         return (kind == .tv ? "Pour cette série : " : "Pour ce film : ") + parts.joined(separator: " · ")

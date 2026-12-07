@@ -85,40 +85,16 @@ extension PlayerController {
         }
     }
 
-    /// Règle la vitesse d'un sous-titre qui vient d'être chargé, sans écoute des voix.
+    /// Règle la vitesse d'un sous-titre qui vient d'être chargé, sans écoute des voix (règles : SubtitleAligner.autoRatio).
     private func autoRetime(cues: [SubtitleCue], subtitleFps: Double?, videoFps: Double?, stream: Bool, runtime: Int?) {
         let v = videoFps.flatMap(SubtitleAligner.standardFps)
-        let byFps = SubtitleAligner.candidates(subtitleFps: subtitleFps, videoFps: videoFps)
-        // cadences, puis durée : la dernière réplique doit tomber avant la fin de la vidéo
-        let candidates = SubtitleAligner.plausible(byFps, cues: cues, videoDuration: model.duration)
-        // le sous-titre déborde de la vidéo à vitesse normale : preuve directe, elle passe avant tout
-        let overruns = byFps.contains(1) && !candidates.contains(1)
-        // vidéo en 25 i/s : sa durée contre celle de TMDb dit si elle a été accélérée (≈ −4 %) ou non
-        let pace = v == 25 ? SubtitleAligner.pace(videoDuration: model.duration, runtimeMinutes: runtime) : nil
-        let r: Double
-        if overruns, let first = candidates.first {
-            r = first
-        } else if pace == .original {
-            // même durée que l'original : images dupliquées, pas d'accélération ; rien à étirer
-            return
-        } else if pace == .accelerated, let first = candidates.first(where: { $0 < 1 }) {
-            r = first   // 23,976 → 25 en premier
-        } else {
-            // vitesse d'origine exclue par les cadences : la plus probable. Streaming en 25 i/s avec un sous-titre de
-            // cadence inconnue et une durée qui ne tranche pas : 23,976 → 25 d'office (choix de pj, 2026-12-05) ;
-            // la plupart des sous-titres sont faits pour du 23,976 (BluRay, WEB), les flux européens sont accélérés à 25.
-            // Rien d'autre : sur de vrais flux IPTV, la vitesse suffit (l'écoute reste à la main, « Caler sur les voix »).
-            let pal = stream && subtitleFps == nil && v == 25
-            guard let first = candidates.first, !candidates.contains(1) || (pal && first != 1) else { return }
-            r = first
-        }
+        guard let r = SubtitleAligner.autoRatio(cues: cues, subtitleFps: subtitleFps, videoFps: videoFps,
+                                                videoDuration: model.duration, runtimeMinutes: runtime, stream: stream) else { return }
         writeSync(offset: 0, ratio: r)
         var text = "Vitesse ajustée : " + SubtitleAligner.label(ratio: r)
         if let v {
             text += " (vidéo en " + String(format: "%.3f", v).replacingOccurrences(of: ".", with: ",")
-                .replacingOccurrences(of: ",000", with: "") + " i/s"
-            if pace == .accelerated { text += ", accélérée d'après sa durée" }
-            text += ")"
+                .replacingOccurrences(of: ",000", with: "") + " i/s)"
         }
         model.subSync?.status = .done(text)
     }
@@ -132,6 +108,15 @@ extension PlayerController {
         if let e = t.episode, let m = await c.seasonEpisodes(tvId: t.tmdbId, season: e.season)[e.episode]?.runtime { return m }
         if let m = TitleArt.shared.media(t.mediaKey)?.runtime { return m }
         return try? await c.details(t.kind, id: t.tmdbId).runtime
+    }
+
+    /// Un message sur les sous-titres, bien visible sur la vidéo pendant 10 s (et gardé dans le panneau).
+    func showSubNotice(_ text: String) {
+        guard !text.isEmpty else { return }
+        withAnimation { model.subNotice = text }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            if self?.model.subNotice == text { withAnimation(.easeOut(duration: 0.3)) { self?.model.subNotice = nil } }
+        }
     }
 
     /// Cadence de la vidéo : celle du conteneur, sinon celle que mpv mesure au décodage (flux sans l'information).
@@ -318,8 +303,18 @@ extension PlayerController {
     /// pas de piste dans cette langue, on va chercher les mêmes tout seul (puis calage automatique).
     func restoreOnlineSubtitles(tracks: [Track]) {
         guard let k = currentTitle?.mediaKey, let lang = OnlineSubtitlePref.get(k) else { return }
-        if tracks.contains(where: { $0.type == "sub" && !$0.traits.external && OnlineSubtitlePref.same(lang, $0.traits.language) }) { return }
+        // la vidéo a sa propre piste dans cette langue : déjà calée, et rien à télécharger
+        if let t = embeddedSubtitle(lang, in: tracks) {
+            if !t.selected { player.set("sid", String(t.id)); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refreshTracks() } }
+            return
+        }
         searchSubtitles(languages: [lang], autoPick: true)
+    }
+
+    /// La piste de sous-titres de la vidéo dans cette langue (complète plutôt que « forcés seulement »).
+    func embeddedSubtitle(_ lang: String, in tracks: [Track]) -> Track? {
+        let same = tracks.filter { $0.type == "sub" && !$0.traits.external && OnlineSubtitlePref.same(lang, $0.traits.language) }
+        return same.first { !$0.traits.forced } ?? same.first
     }
 
     /// Un choix fait à la main dans le panneau (piste de la vidéo, ou « Désactivés ») remplace les sous-titres en ligne

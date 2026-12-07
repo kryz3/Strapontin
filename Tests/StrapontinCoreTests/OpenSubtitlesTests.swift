@@ -172,16 +172,88 @@ final class SubtitleSyncTests: XCTestCase {
 
     /// La durée de la vidéo contre celle de TMDb : accélérée à 25 i/s (≈ −4 %), d'origine, ou on ne sait pas.
     func testPaceFromRuntime() {
-        // How I Met Your Mother S06E01 en IPTV : 20:43,87 pour 22 min annoncées → accélérée
-        XCTAssertEqual(SubtitleAligner.pace(videoDuration: 1243.87, runtimeMinutes: 22), .accelerated)
         // film de 2 h : 1:55:05 accéléré, 2:00:20 d'origine
         XCTAssertEqual(SubtitleAligner.pace(videoDuration: 6905, runtimeMinutes: 120), .accelerated)
         XCTAssertEqual(SubtitleAligner.pace(videoDuration: 7220, runtimeMinutes: 120), .original)
-        // épisode de 21:37 pour 22 min annoncées : dans les deux fourchettes, on ne conclut pas
-        XCTAssertNil(SubtitleAligner.pace(videoDuration: 1297, runtimeMinutes: 22))
+        // épisode de sitcom : TMDb trop approximatif (HIMYM S6 : 23 min annoncées, 21:37 réelles, 20:45 accéléré)
+        XCTAssertNil(SubtitleAligner.pace(videoDuration: 1245.04, runtimeMinutes: 23))
+        XCTAssertNil(SubtitleAligner.pace(videoDuration: 1297.2, runtimeMinutes: 23))
+        XCTAssertNil(SubtitleAligner.pace(videoDuration: 1245.04, runtimeMinutes: 20))
         // durée inconnue, trop courte, ou sans rapport (montage différent)
-        XCTAssertNil(SubtitleAligner.pace(videoDuration: 1243.87, runtimeMinutes: nil))
-        XCTAssertNil(SubtitleAligner.pace(videoDuration: 200, runtimeMinutes: 22))
-        XCTAssertNil(SubtitleAligner.pace(videoDuration: 3000, runtimeMinutes: 22))
+        XCTAssertNil(SubtitleAligner.pace(videoDuration: 6905, runtimeMinutes: nil))
+        XCTAssertNil(SubtitleAligner.pace(videoDuration: 200, runtimeMinutes: 120))
+        XCTAssertNil(SubtitleAligner.pace(videoDuration: 3000, runtimeMinutes: 120))
+    }
+
+    /// Vraies durées mesurées (ffprobe) sur le catalogue IPTV de pj, How I Met Your Mother :
+    /// FR saison 6 = 25 i/s accéléré (20:41–20:45), FR saison 7 = « 24 i/s » à vitesse normale (21:35),
+    /// EN = 23,976 (21:33–21:37). Dernières répliques des vrais sous-titres OpenSubtitles en cache.
+    func testAutoRatioOnRealEpisodes() {
+        let speedup = (24000.0 / 1001) / 25
+        func cues(lastEnd: Double) -> [SubtitleCue] {
+            [SubtitleCue(start: 1, end: 3, text: "Kids…"), SubtitleCue(start: lastEnd - 2, end: lastEnd, text: "Bye")]
+        }
+        func auto(_ last: Double, sub: Double? = nil, video: Double?, duration: Double, runtime: Int? = 23, stream: Bool = true) -> Double? {
+            SubtitleAligner.autoRatio(cues: cues(lastEnd: last), subtitleFps: sub, videoFps: video, videoDuration: duration,
+                                      runtimeMinutes: runtime, stream: stream)
+        }
+        // S6E13 FR (sous-titre WEB-DL, dernière réplique 20:55) et S6E20 FR (WEB-DL, 21:07) : ils débordent → 23,976 → 25
+        XCTAssertEqual(auto(1255.4, video: 24.9992, duration: 1245.04)!, speedup, accuracy: 1e-9)
+        XCTAssertEqual(auto(1267.3, video: 24.9992, duration: 1241.84)!, speedup, accuracy: 1e-9)
+        // S6 FR, sous-titre qui finit tôt (ne déborde pas), cadence inconnue : d'office en streaming, pas pour un fichier
+        XCTAssertEqual(auto(1200, video: 25, duration: 1244.84)!, speedup, accuracy: 1e-9)
+        XCTAssertNil(auto(1200, video: 25, duration: 1244.84, stream: false))
+        // S6 FR, OpenSubtitles annonce 23,976 : étiré même sans débordement
+        XCTAssertEqual(auto(1200, sub: 23.976, video: 25, duration: 1244.84)!, speedup, accuracy: 1e-9)
+        // S6 FR, OpenSubtitles annonce 25 à tort mais le sous-titre déborde : 23,976 → 25 quand même
+        XCTAssertEqual(auto(1255.4, sub: 25, video: 25, duration: 1245.04)!, speedup, accuracy: 1e-9)
+        // S7E1 FR : « 24 i/s » annoncé, même durée que l'EN → rien, même si le sous-titre est donné pour 23,976
+        XCTAssertNil(auto(1280, video: 24, duration: 1295.39))
+        XCTAssertNil(auto(1280, sub: 23.976, video: 24, duration: 1295.39))
+        // version EN à 23,976 : rien
+        XCTAssertNil(auto(1267.3, video: 23.976, duration: 1293.61))
+        // sous-titre fait pour du 25 (télé européenne) sur une version accélérée : rien
+        XCTAssertNil(auto(1200, sub: 25, video: 25, duration: 1244.84))
+        // film : durée TMDb sûre, vidéo à 25 i/s aussi longue que l'original → rien malgré le 23,976 annoncé
+        XCTAssertNil(auto(7000, sub: 23.976, video: 25, duration: 7220, runtime: 120))
+    }
+
+    /// Réponses de /download : téléchargements restants, et quota atteint avec l'heure de reprise.
+    func testDownloadQuotaParsing() {
+        let ok = #"{"link":"https://dl.example/f.srt","file_name":"f.srt","requests":3,"remaining":2,"message":"","reset_time":"23 hours","reset_time_utc":"2026-12-08T09:05:00.000Z"}"#
+        let i = OpenSubtitlesClient.parseDownload(Data(ok.utf8))
+        XCTAssertEqual(i.remaining, 2)
+        XCTAssertEqual(i.fileName, "f.srt")
+        XCTAssertEqual(i.resetAt, ISO8601DateFormatter().date(from: "2026-12-08T09:05:00Z"))
+        let quota = #"{"requests":6,"remaining":-1,"message":"You have downloaded your allowed 5 subtitles for 24h","reset_time_utc":"2026-12-08T09:05:00Z"}"#
+        let q = OpenSubtitlesClient.parseDownload(Data(quota.utf8))
+        XCTAssertNil(q.link)
+        XCTAssertEqual(q.remaining, -1)
+        XCTAssertNotNil(q.resetAt)
+        XCTAssertTrue(OpenSubtitlesClient.Failure.quota(resetAt: q.resetAt).localizedDescription.contains("reprise à"))
+        XCTAssertEqual(OpenSubtitlesClient.Failure.quota(resetAt: nil).localizedDescription, "quota OpenSubtitles atteint pour aujourd'hui")
+    }
+
+    /// Ce qui est retenu pour une série : un sous-titre externe (en ligne) n'est jamais « aucun ».
+    func testRememberedSubtitles() {
+        let eng = TrackTraits(id: 3, language: "eng", title: nil, forced: false, external: false, channels: nil)
+        let online = TrackTraits(id: 9, language: nil, title: "EN · How.I.Met…", forced: false, external: true, channels: nil)
+        let audio = TrackTraits(id: 1, language: "eng", title: nil, forced: false, external: false, channels: 2)
+        // sous-titre en ligne affiché : la piste de la vidéo d'avant reste, et pas « désactivés »
+        let a = RememberedTracks.remembering(audio: audio, selected: online, subtitleAction: true,
+                                             previous: RememberedTracks(audio: nil, subtitle: eng))
+        XCTAssertEqual(a.subtitle, eng)
+        XCTAssertEqual(a.subtitleOff, false)
+        // « Désactivés » choisi à la main
+        XCTAssertEqual(RememberedTracks.remembering(audio: audio, selected: nil, subtitleAction: true, previous: nil).subtitleOff, true)
+        // changement d'audio pendant qu'aucun sous-titre n'est affiché : le choix de sous-titres d'avant ne bouge pas
+        let b = RememberedTracks.remembering(audio: audio, selected: nil, subtitleAction: false, previous: a)
+        XCTAssertEqual(b.subtitle, eng)
+        XCTAssertNotEqual(b.subtitleOff, true)
+        // choix enregistrés avant ce champ (comme How I Met Your Mother) : se relisent sans « désactivés »
+        let old = #"{"audio":{"id":1,"channels":2,"external":false,"forced":false}}"#
+        let r = try? JSONDecoder().decode(RememberedTracks.self, from: Data(old.utf8))
+        XCTAssertNotNil(r)
+        XCTAssertNil(r?.subtitleOff)
     }
 }

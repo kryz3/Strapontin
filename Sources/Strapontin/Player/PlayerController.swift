@@ -96,6 +96,8 @@ final class PlayerModel: ObservableObject {
     @Published var loadedOnlineSub: Int?
     /// Décalage affiché brièvement après un réglage au clavier.
     @Published var subDelayShown: Double?
+    /// Message sur les sous-titres en ligne (quota atteint, erreur), affiché quelques secondes sur la vidéo.
+    @Published var subNotice: String?
     /// Volume affiché brièvement après un réglage (↑ ↓, molette, curseur).
     @Published var volumeShown: Double?
     /// Son coupé (état de mpv).
@@ -167,7 +169,8 @@ final class PlayerController: NSObject, NSWindowDelegate {
     private var upcoming = Upcoming.none
     private var lastLookup = Date.distantPast
     /// Pistes choisies, à retrouver par langue dans le fichier suivant.
-    private var carriedTracks: (audio: TrackTraits?, subtitle: TrackTraits?)?
+    /// Pistes de l'épisode qu'on quitte, à retrouver dans le suivant. `subtitleOff` : aucun sous-titre n'était affiché.
+    private var carriedTracks: (audio: TrackTraits?, subtitle: TrackTraits?, subtitleOff: Bool)?
     private var thumbnails: ThumbnailEngine?
     private var hoverTime: Double?
     private var hoverPending = false
@@ -529,7 +532,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
         player.tracks { [weak self] tracks in
             guard let self, !self.closing else { return }
             func selected(_ type: String) -> TrackTraits? { tracks.first { $0.type == type && $0.selected }?.traits }
-            if tracks.contains(where: { $0.type == "audio" }) { self.carriedTracks = (selected("audio"), selected("sub")) }
+            if tracks.contains(where: { $0.type == "audio" }) { self.carriedTracks = Self.carried(selected("audio"), selected("sub")) }
             self.queue = Array(self.queue.prefix(self.index + 1)) + [item]
             self.index += 1
             self.loadCurrent()
@@ -569,7 +572,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
                 self.apply(wanted, to: tracks)
             } else if let key = seriesKey, let saved = SeriesTracks.get(key), tracks.contains(where: { $0.type == "audio" }) {
                 // pistes retenues pour cette série lors d'une séance précédente
-                self.apply((saved.audio, saved.subtitle), to: tracks)
+                self.apply((saved.audio, saved.subtitle, saved.subtitleOff == true), to: tracks)
             }
             self.refreshTracks()
             if self.index < self.queue.count, self.queue[self.index].live == nil { self.restoreOnlineSubtitles(tracks: tracks) }
@@ -583,11 +586,20 @@ final class PlayerController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func apply(_ wanted: (audio: TrackTraits?, subtitle: TrackTraits?), to tracks: [Track]) {
+    /// Les pistes à emporter vers l'épisode suivant : un sous-titre externe n'y existe pas, ce n'est pas « aucun »
+    /// (les sous-titres en ligne de la série sont redemandés pour l'épisode suivant, voir restoreOnlineSubtitles).
+    private static func carried(_ audio: TrackTraits?, _ sub: TrackTraits?) -> (audio: TrackTraits?, subtitle: TrackTraits?, subtitleOff: Bool) {
+        if let s = sub, s.external { return (audio, nil, false) }
+        return (audio, sub, sub == nil)
+    }
+
+    private func apply(_ wanted: (audio: TrackTraits?, subtitle: TrackTraits?, subtitleOff: Bool), to tracks: [Track]) {
         func pool(_ type: String) -> [TrackTraits] { tracks.filter { $0.type == type }.map(\.traits) }
         if case let .track(id) = TrackChoice.matching(wanted.audio, in: pool("audio"), subtitles: false) {
             player.set("aid", String(id))
         }
+        // ni piste retenue ni « Désactivés » : la langue des préférences choisit (mpv, slang), pistes de la vidéo comprises
+        guard wanted.subtitle != nil || wanted.subtitleOff else { return }
         switch TrackChoice.matching(wanted.subtitle, in: pool("sub"), subtitles: true) {
         case .track(let id): player.set("sid", String(id))
         case .off: player.set("sid", "no")
@@ -727,7 +739,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
         player.tracks { [weak self] tracks in
             guard let self, !self.closing else { return }
             func selected(_ type: String) -> TrackTraits? { tracks.first { $0.type == type && $0.selected }?.traits }
-            if tracks.contains(where: { $0.type == "audio" }) { self.carriedTracks = (selected("audio"), selected("sub")) }
+            if tracks.contains(where: { $0.type == "audio" }) { self.carriedTracks = Self.carried(selected("audio"), selected("sub")) }
             let following = self.index + 1 < self.queue.count ? self.queue[self.index + 1] : nil
             if following?.path != item.path {
                 // la file du lancement est périmée : l'épisode calculé prend sa place
@@ -1002,17 +1014,18 @@ extension PlayerController: PlayerActions {
     func select(_ track: Track?, type: String) {
         if type == "sub", track?.traits.external != true { forgetOnlineSubtitles() }
         player.select(track, type: type)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.refreshTracks(); self.rememberTracks() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.refreshTracks(); self.rememberTracks(subtitleAction: type == "sub") }
     }
 
     /// Le choix de pistes est retenu pour le titre (une série : tous ses épisodes), quelle que soit la source ;
     /// il revient à la prochaine lecture, même un autre jour.
-    private func rememberTracks() {
+    private func rememberTracks(subtitleAction: Bool) {
         guard let key = currentTitle?.mediaKey else { return }
         player.tracks { tracks in
             guard tracks.contains(where: { $0.type == "audio" }) else { return }
             func selected(_ type: String) -> TrackTraits? { tracks.first { $0.type == type && $0.selected }?.traits }
-            SeriesTracks.set(key, RememberedTracks(audio: selected("audio"), subtitle: selected("sub")))
+            SeriesTracks.set(key, .remembering(audio: selected("audio"), selected: selected("sub"),
+                                                subtitleAction: subtitleAction, previous: SeriesTracks.get(key)))
         }
     }
     func toggleInfo() {
@@ -1024,7 +1037,7 @@ extension PlayerController: PlayerActions {
     }
     func cycle(_ what: String) {
         player.command(["cycle", what])
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.refreshTracks(); self.rememberTracks() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.refreshTracks(); self.rememberTracks(subtitleAction: what == "sid" || what == "sub") }
     }
 }
 
@@ -1111,7 +1124,7 @@ extension PlayerController {
         case "generique": dismissNext()
         case "aid", "sid":   // comme un choix dans le panneau Audio et sous-titres
             player.set(p[0], value)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.refreshTracks(); self.rememberTracks() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.refreshTracks(); self.rememberTracks(subtitleAction: p[0] == "sid") }
         case "survol":
             model.forcedHover = Double(value)
             hoverTimeline(Double(value))

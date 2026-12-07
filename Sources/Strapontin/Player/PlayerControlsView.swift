@@ -29,6 +29,7 @@ protocol PlayerActions: AnyObject {
     func addSubtitleFile()
     /// Sous-titres en ligne (OpenSubtitles) : chercher, puis choisir.
     func searchSubtitles()
+    func searchSubtitlesOnline()
     func pickOnlineSubtitle(_ fileId: Int)
     /// Calage du sous-titre : décalage à la main, vitesse (écart d'images/s), resynchro sur les voix.
     func nudgeSubDelay(_ d: Double)
@@ -144,6 +145,15 @@ struct PlayerControlsView: View {
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(.ultraThinMaterial, in: Capsule())
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 20)
+                    .transition(.opacity).allowsHitTesting(false)
+            }
+            if let n = model.subNotice {
+                Label(n, systemImage: "captions.bubble")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                    .multilineTextAlignment(.center).frame(maxWidth: 560)
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 64)
                     .transition(.opacity).allowsHitTesting(false)
             }
             if let n = model.live?.notice, !(model.live?.reconnecting ?? false) {
@@ -586,11 +596,23 @@ struct TracksPanel: View {
         case .message(let m):
             Text(m).font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 6)
                 .fixedSize(horizontal: false, vertical: true)
+            Button("Réessayer", action: search).buttonStyle(.link).font(.system(size: 12)).padding(.horizontal, 10)
+        case .embedded(let label):
+            Text("Sous-titres de la vidéo choisis (\(label)) : déjà calés, rien à télécharger.")
+                .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 6)
+                .fixedSize(horizontal: false, vertical: true)
+            if let a = syncActions {
+                Button("Chercher quand même en ligne", action: a.searchSubtitlesOnline).buttonStyle(.link).font(.system(size: 12))
+                    .padding(.horizontal, 10)
+            }
         case .results(let list):
             Text("EN LIGNE").font(.system(size: 10, weight: .heavy)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 8)
             ForEach(list) { r in
                 row(Self.onlineLabel(r), selected: r.id == loadedOnline) { pickOnline(r.id) }
                     .help(Self.onlineHelp(r))
+            }
+            if let left = OpenSubtitlesAccount.shared.remainingText {
+                Text(left).font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10)
             }
         }
     }

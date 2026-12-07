@@ -266,6 +266,8 @@ enum OnlineSubs: Equatable {
     case searching
     case results([SubtitleResult])
     case message(String)
+    /// La vidéo a déjà sa piste dans la langue voulue : elle est choisie (libellé), on ne va pas en ligne.
+    case embedded(String)
 }
 
 extension PlayerController {
@@ -273,11 +275,27 @@ extension PlayerController {
     /// « Sous-titres en ligne » : un seul, le meilleur, dans la langue retenue pour ce titre, sinon la première des
     /// Réglages ; chargé tout de suite. Un seul téléchargement par clic.
     func searchSubtitles() {
-        let first = AppSettings.shared.onlineSubLangs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-            .first { !$0.isEmpty } ?? "fr"
-        var lang = first
-        if let k = currentTitle?.mediaKey, let saved = OnlineSubtitlePref.get(k) { lang = saved }
+        let lang = wantedOnlineLanguage
+        // pistes de la vidéo d'abord : déjà calées, et rien à télécharger (le quota d'OpenSubtitles est compté)
+        let tracks = model.subTracks
+        if let t = embeddedSubtitle(lang, in: tracks) {
+            if !t.selected { select(t, type: "sub") }
+            model.onlineSubs = .embedded(t.label)
+            return
+        }
         searchSubtitles(languages: [lang], autoPick: true)
+    }
+
+    /// « Chercher quand même en ligne » : la piste de la vidéo ne convient pas.
+    func searchSubtitlesOnline() {
+        searchSubtitles(languages: [wantedOnlineLanguage], autoPick: true)
+    }
+
+    /// La langue des sous-titres en ligne : celle retenue pour ce titre, sinon la première des Réglages.
+    private var wantedOnlineLanguage: String {
+        if let k = currentTitle?.mediaKey, let saved = OnlineSubtitlePref.get(k) { return saved }
+        return AppSettings.shared.onlineSubLangs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            .first { !$0.isEmpty } ?? "fr"
     }
 
     /// `languages` : à la place des langues des Réglages (épisode suivant : la langue choisie pour la série).
@@ -291,7 +309,6 @@ extension PlayerController {
             return
         }
         let langs = languages ?? s.onlineSubLangs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
-        let client = OpenSubtitlesClient(apiKey: key, userAgent: "Strapontin v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0")")
         let title = currentTitle
         let item = index < queue.count ? queue[index] : nil
         let query = item?.title ?? ""
@@ -306,6 +323,10 @@ extension PlayerController {
         }()
         model.onlineSubs = .searching
         Task {
+            guard let client = await OpenSubtitlesAccount.shared.client() else {
+                model.onlineSubs = .message("Ajoute une clé OpenSubtitles dans Réglages › Lecture (gratuite sur opensubtitles.com).")
+                return
+            }
             do {
                 // la cadence de la vidéo (25 i/s pour beaucoup de flux IPTV européens) : on préfère les sous-titres faits
                 // pour la même, et sinon la vitesse sera corrigée toute seule
@@ -334,7 +355,9 @@ extension PlayerController {
                 // épisode suivant : le meilleur est chargé tout de suite ; sinon on attend un clic
                 if autoPick, let best = r.first { pickOnlineSubtitle(best.id, result: best) }
             } catch {
+                if case OpenSubtitlesClient.Failure.http(401) = error { OpenSubtitlesAccount.shared.tokenRejected() }
                 model.onlineSubs = .message("Recherche impossible : \(error.localizedDescription)")
+                if autoPick { showSubNotice("Sous-titres en ligne : recherche impossible (\(error.localizedDescription))") }
             }
         }
     }
@@ -351,8 +374,6 @@ extension PlayerController {
         let name = picked.map { "\($0.language.uppercased()) · \($0.release)" } ?? "En ligne"
         let fps = picked?.fps
         let results = model.onlineSubs
-        let s = AppSettings.shared
-        let client = OpenSubtitlesClient(apiKey: s.effectiveOpenSubtitlesKey)
         let dir = LibraryStore.shared.cacheDir.appendingPathComponent("sous-titres", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         Task {
@@ -361,9 +382,13 @@ extension PlayerController {
                     .first { $0.lastPathComponent.hasPrefix("\(fileId)-") }
                 let url: URL
                 if let cached { url = cached } else {
-                    let (data, name) = try await client.download(fileId: fileId)
-                    url = dir.appendingPathComponent("\(fileId)-\((name as NSString).lastPathComponent)")
-                    try data.write(to: url)
+                    guard let client = await OpenSubtitlesAccount.shared.client() else { throw OpenSubtitlesClient.Failure.http(401) }
+                    let r = try await client.download(fileId: fileId)
+                    url = dir.appendingPathComponent("\(fileId)-\((r.fileName as NSString).lastPathComponent)")
+                    try r.data.write(to: url)
+                    OpenSubtitlesAccount.shared.note(remaining: r.remaining, resetAt: r.resetAt)
+                    // bientôt plus rien : on prévient avant que ça bloque
+                    if let n = r.remaining, n <= 2 { showSubNotice(OpenSubtitlesAccount.shared.remainingText ?? "") }
                 }
                 loadExternalSubtitle(url, title: name, subtitleFps: fps, auto: true)
                 // retenu pour la série (ou le film) : l'épisode suivant aura ses sous-titres dans cette langue
@@ -372,7 +397,18 @@ extension PlayerController {
                 if case .results = results { model.onlineSubs = results } else { model.onlineSubs = .idle }
                 model.loadedOnlineSub = fileId
             } catch {
-                model.onlineSubs = .message("Téléchargement impossible : \(error.localizedDescription)")
+                let account = OpenSubtitlesAccount.shared
+                var text: String
+                if case OpenSubtitlesClient.Failure.quota(let reset) = error {
+                    account.note(remaining: 0, resetAt: reset)
+                    text = (error.localizedDescription.prefix(1).uppercased() + error.localizedDescription.dropFirst())
+                    if !account.connected { text += ". Avec un compte OpenSubtitles gratuit (Réglages › Lecture) : 20 par jour au lieu de 5." }
+                } else {
+                    if case OpenSubtitlesClient.Failure.http(401) = error { account.tokenRejected() }
+                    text = "Sous-titres en ligne : téléchargement impossible (\(error.localizedDescription))"
+                }
+                model.onlineSubs = .message(text)
+                showSubNotice(text)
             }
         }
     }

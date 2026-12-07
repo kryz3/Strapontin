@@ -157,6 +157,7 @@ private struct PlaybackSettings: View {
             }
             Section {
                 TextField("Langues cherchées", text: $settings.onlineSubLangs, prompt: Text("fr,en"))
+                OpenSubtitlesAccountRow()
                 DisclosureGroup("Avancé") {
                     SecureField("Ta clé API OpenSubtitles", text: $settings.openSubtitlesKey,
                                 prompt: Text(Secrets.openSubtitlesKey.isEmpty ? "à créer sur opensubtitles.com" : "facultative : une clé est fournie avec l'app"))
@@ -164,7 +165,7 @@ private struct PlaybackSettings: View {
             } header: {
                 Text("Sous-titres en ligne")
             } footer: {
-                Text("Dans le lecteur, panneau Audio et sous-titres › « Chercher en ligne » : les sous-titres du film ou de l'épisode, quelle que soit la source. Clé gratuite : compte sur opensubtitles.com, puis « API consumers ». Sans compte, 5 téléchargements par jour.")
+                Text("Dans le lecteur, panneau Audio et sous-titres › « Chercher en ligne » : les sous-titres du film ou de l'épisode, quelle que soit la source. Clé gratuite : compte sur opensubtitles.com, puis « API consumers ». Sans compte, 5 téléchargements par jour ; avec un compte gratuit, 20. Les sous-titres déjà présents dans la vidéo passent avant, sans rien télécharger.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -225,6 +226,36 @@ struct QualitySection: View {
         } footer: {
             Text("Langue, qualité et tailles maximales : Réglages › Préférences. Chaque film ou série peut avoir les siens (menu ⋯ de sa fiche).")
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Compte OpenSubtitles facultatif : 20 téléchargements par jour au lieu de 5. Le mot de passe est gardé dans un
+/// fichier 0600 d'Application Support, jamais affiché.
+private struct OpenSubtitlesAccountRow: View {
+    @ObservedObject private var account = OpenSubtitlesAccount.shared
+    @State private var user = OpenSubtitlesAccount.shared.username
+    @State private var password = ""
+    @State private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("Compte OpenSubtitles (facultatif)", text: $user, prompt: Text("identifiant"))
+            SecureField("Mot de passe", text: $password,
+                        prompt: Text(account.hasCredentials ? "enregistré" : "mot de passe du compte"))
+            HStack(spacing: 10) {
+                Button(account.connected ? "Se reconnecter" : "Se connecter") {
+                    busy = true
+                    Task { await account.save(username: user, password: password); password = ""; busy = false }
+                }
+                .disabled(busy || user.trimmingCharacters(in: .whitespaces).isEmpty || (password.isEmpty && !account.hasCredentials))
+                if account.hasCredentials || account.connected {
+                    Button("Oublier le compte") { account.logout(); user = ""; password = "" }
+                }
+                if busy { ProgressView().controlSize(.small) }
+            }
+            if let s = account.status { Text(s).font(.caption).foregroundStyle(.secondary) }
+            if let r = account.remainingText { Text(r).font(.caption).foregroundStyle(.secondary) }
         }
     }
 }

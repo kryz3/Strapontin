@@ -247,21 +247,55 @@ public enum SubtitleAligner {
         return ok.isEmpty ? ratios : ok
     }
 
-    /// Ce que dit la durée de la vidéo comparée à celle annoncée par TMDb (en minutes, arrondie et parfois
+    /// Ce que dit la durée de la vidéo comparée à celle annoncée par TMDb (en minutes, arrondie et souvent
     /// approximative) : version accélérée de 23,976/24 à 25 i/s (environ 4 % plus courte), version d'origine, ou on ne
-    /// sait pas. Tolérance : 1 min, ou 1,5 % pour un film ; quand la durée tombe dans les deux fourchettes (épisodes
-    /// courts, durée TMDb approximative), on ne conclut rien.
+    /// sait pas. Seulement à partir de 40 min : sur un épisode de sitcom, 4 % font moins d'une minute, et TMDb se
+    /// trompe souvent de plus (How I Met Your Mother saison 6 : 23 min annoncées pour 21:37 réelles). Tolérance : 1 min,
+    /// ou 2,5 % ; quand la durée tombe dans les deux fourchettes, on ne conclut rien.
     public enum Pace: Equatable, Sendable { case accelerated, original }
 
     public static func pace(videoDuration: Double, runtimeMinutes: Int?) -> Pace? {
-        guard let m = runtimeMinutes, m >= 10, videoDuration > 300 else { return nil }
+        guard let m = runtimeMinutes, m >= 40, videoDuration > 300 else { return nil }
         let expected = Double(m) * 60
-        let tol = max(60, expected * 0.015)
+        let tol = max(60, expected * 0.025)
         let speedup = (24000.0 / 1001) / 25
         let original = abs(videoDuration - expected) <= tol
         let accelerated = abs(videoDuration - expected * speedup) <= tol * speedup
         if original == accelerated { return nil }
         return accelerated ? .accelerated : .original
+    }
+
+    /// La vitesse à donner tout seul à un sous-titre qui vient d'être chargé (sans écoute des voix), ou nil pour n'y
+    /// pas toucher. Dans l'ordre :
+    /// 1. le sous-titre déborde de la vidéo à vitesse normale : preuve directe, l'étirement le plus probable ;
+    /// 2. vidéo en 25 i/s, durée TMDb sûre : accélérée → 23,976 → 25 ; d'origine → rien ;
+    /// 3. cadences connues des deux côtés et différentes : l'étirement qui va de l'une à l'autre ;
+    /// 4. streaming en 25 i/s, cadence du sous-titre inconnue : 23,976 → 25 d'office (la plupart des sous-titres sont
+    ///    faits pour du 23,976, les flux européens en 25 sont accélérés ; choix de pj, 2026-12-05).
+    /// Les écarts de 0,1 % (23,976 contre 24) sont ignorés : les fournisseurs annoncent souvent « 24 » pour du 23,976
+    /// (How I Met Your Mother FR saison 7 : « 24 i/s », même durée que la version anglaise à 23,976).
+    public static func autoRatio(cues: [SubtitleCue], subtitleFps: Double?, videoFps: Double?, videoDuration: Double,
+                                 runtimeMinutes: Int?, stream: Bool) -> Double? {
+        let v = videoFps.flatMap(standardFps)
+        func meaningful(_ r: Double) -> Bool { abs(r - 1) > 0.002 }
+        var byFps = candidates(subtitleFps: subtitleFps, videoFps: videoFps)
+        // cadence annoncée par OpenSubtitles, mais le sous-titre déborde quand même de la vidéo : l'annonce est fausse
+        // (ça arrive), on reprend toutes les cadences courantes
+        if subtitleFps != nil, plausible(byFps + [0], cues: cues, videoDuration: videoDuration) == [0] {
+            byFps = candidates(subtitleFps: nil, videoFps: videoFps)
+        }
+        let kept = plausible(byFps, cues: cues, videoDuration: videoDuration)
+        if byFps.contains(1), !kept.contains(1), let r = kept.first(where: meaningful) { return r }
+        if v == 25 {
+            switch pace(videoDuration: videoDuration, runtimeMinutes: runtimeMinutes) {
+            case .original: return nil
+            case .accelerated: if let r = kept.first(where: { $0 < 1 && meaningful($0) }) { return r }
+            case nil: break
+            }
+        }
+        if !kept.contains(1), let r = kept.first, meaningful(r) { return r }
+        if stream, subtitleFps == nil, v == 25, let r = kept.first(where: { $0 < 1 && meaningful($0) }) { return r }
+        return nil
     }
 
     /// Décalage maximal cherché : 5 % de la durée, entre 30 s et 2 min. Au-delà, ce n'est plus un décalage mais un

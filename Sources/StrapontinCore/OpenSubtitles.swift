@@ -21,10 +21,13 @@ public final class OpenSubtitlesClient: @unchecked Sendable {
     let apiKey: String
     let userAgent: String
     let session: URLSession
+    /// Jeton de connexion (compte OpenSubtitles) : sans lui, 5 téléchargements par jour ; avec, ceux du compte (20 en
+    /// gratuit).
+    public var token: String?
     static let base = "https://api.opensubtitles.com/api/v1"
 
-    public init(apiKey: String, userAgent: String = "Strapontin v0.1", session: URLSession = .shared) {
-        self.apiKey = apiKey; self.userAgent = userAgent; self.session = session
+    public init(apiKey: String, userAgent: String = "Strapontin v0.1", token: String? = nil, session: URLSession = .shared) {
+        self.apiKey = apiKey; self.userAgent = userAgent; self.token = token; self.session = session
     }
 
     private func request(_ url: URL, method: String = "GET", body: Data? = nil) -> URLRequest {
@@ -33,20 +36,65 @@ public final class OpenSubtitlesClient: @unchecked Sendable {
         r.setValue(apiKey, forHTTPHeaderField: "Api-Key")
         r.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         r.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token, !token.isEmpty { r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         if let body { r.httpBody = body; r.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         return r
     }
 
-    public enum Failure: Error, LocalizedError {
-        case http(Int), quota, noLink
+    public enum Failure: Error, LocalizedError, Equatable {
+        /// `resetAt` : quand le quota repart (si l'API le dit).
+        case http(Int), quota(resetAt: Date?), noLink, login(String)
         public var errorDescription: String? {
             switch self {
-            case .http(401), .http(403): return "clé OpenSubtitles refusée"
+            case .http(401), .http(403): return "clé ou connexion OpenSubtitles refusée"
             case .http(let c): return "OpenSubtitles a répondu \(c)"
-            case .quota: return "quota de téléchargements du jour atteint chez OpenSubtitles"
+            case .quota(let d):
+                guard let d else { return "quota OpenSubtitles atteint pour aujourd'hui" }
+                let f = DateFormatter(); f.dateFormat = "HH:mm"
+                return "quota OpenSubtitles atteint pour aujourd'hui — reprise à " + f.string(from: d)
             case .noLink: return "OpenSubtitles n'a pas donné de fichier"
+            case .login(let m): return m
             }
         }
+    }
+
+    /// Connexion à un compte (POST /login) : le jeton, et le nombre de téléchargements permis par jour.
+    public func login(username: String, password: String) async throws -> (token: String, allowed: Int?) {
+        let body = try JSONSerialization.data(withJSONObject: ["username": username, "password": password])
+        var r = request(URL(string: Self.base + "/login")!, method: "POST", body: body)
+        r.setValue(nil, forHTTPHeaderField: "Authorization")
+        let (d, resp) = try await session.data(for: r)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+        if code == 401 || code == 400 { throw Failure.login("identifiant ou mot de passe OpenSubtitles refusé") }
+        if code == 429 { throw Failure.login("trop de connexions d'affilée, réessaie dans une minute") }
+        guard code == 200, let token = j?["token"] as? String, !token.isEmpty else {
+            throw Failure.login((j?["message"] as? String) ?? "connexion impossible (\(code))")
+        }
+        let user = j?["user"] as? [String: Any]
+        return (token, (user?["allowed_downloads"] as? Int) ?? (user?["allowed_downloads"] as? String).flatMap { Int($0) })
+    }
+
+    /// Réponse de /download (réussie ou quota atteint) : lien, nom, téléchargements restants, remise à zéro.
+    public struct DownloadInfo: Equatable, Sendable {
+        public var link: URL?
+        public var fileName: String?
+        public var remaining: Int?
+        public var resetAt: Date?
+        public var message: String?
+    }
+
+    public static func parseDownload(_ data: Data) -> DownloadInfo {
+        let j = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
+        func int(_ v: Any?) -> Int? { (v as? Int) ?? (v as? String).flatMap { Int($0) } }
+        var reset: Date?
+        if let s = j["reset_time_utc"] as? String {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            reset = f.date(from: s) ?? ISO8601DateFormatter().date(from: s)
+        }
+        return DownloadInfo(link: (j["link"] as? String).flatMap(URL.init), fileName: j["file_name"] as? String,
+                            remaining: int(j["remaining"]), resetAt: reset, message: j["message"] as? String)
     }
 
     /// Recherche : `tmdbId` pour un film, `parentTmdbId` + saison + épisode pour un épisode, sinon `query`.
@@ -90,17 +138,19 @@ public final class OpenSubtitlesClient: @unchecked Sendable {
         return rank(all, languages: languages, videoNames: videoNames, videoFps: videoFps)
     }
 
-    /// Le fichier choisi : son contenu (SRT le plus souvent) et son nom.
-    public func download(fileId: Int) async throws -> (data: Data, fileName: String) {
+    /// Le fichier choisi : son contenu (SRT le plus souvent), son nom, et les téléchargements qui restent aujourd'hui.
+    public func download(fileId: Int) async throws -> (data: Data, fileName: String, remaining: Int?, resetAt: Date?) {
         let body = try JSONSerialization.data(withJSONObject: ["file_id": fileId])
         let (d, resp) = try await session.data(for: request(URL(string: Self.base + "/download")!, method: "POST", body: body))
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        if code == 406 { throw Failure.quota }
+        let info = Self.parseDownload(d)
+        if code == 406 || (code == 200 && info.link == nil && info.remaining.map { $0 <= 0 } == true) {
+            throw Failure.quota(resetAt: info.resetAt)
+        }
         if code != 200 { throw Failure.http(code) }
-        guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let link = (j["link"] as? String).flatMap(URL.init)
-        else { throw Failure.noLink }
+        guard let link = info.link else { throw Failure.noLink }
         let (file, _) = try await session.data(from: link)
-        return (file, (j["file_name"] as? String) ?? "\(fileId).srt")
+        return (file, info.fileName ?? "\(fileId).srt", info.remaining, info.resetAt)
     }
 
     /// `hashSearch` : réponse d'une recherche par empreinte ; un résultat compte comme « fait pour ce fichier » sauf si

@@ -136,6 +136,29 @@ public enum TrackChoice: Equatable, Sendable {
 /// `subtitle` nil : sous-titres désactivés.
 public struct RememberedTracks: Codable, Equatable, Sendable {
     public var audio: TrackTraits?
+    /// Piste de sous-titres de la vidéo choisie (jamais un sous-titre externe : il n'existe pas dans l'épisode suivant).
     public var subtitle: TrackTraits?
-    public init(audio: TrackTraits?, subtitle: TrackTraits?) { self.audio = audio; self.subtitle = subtitle }
+    /// Sous-titres désactivés à la main (« Désactivés »). Sans piste ni ce choix : la langue des préférences décide.
+    /// Les choix enregistrés avant ce champ (nil) ne coupent plus les sous-titres.
+    public var subtitleOff: Bool?
+    public init(audio: TrackTraits?, subtitle: TrackTraits?, subtitleOff: Bool? = nil) {
+        self.audio = audio; self.subtitle = subtitle; self.subtitleOff = subtitleOff
+    }
+
+    /// Ce qu'on retient après un changement dans le panneau. `selected` : la piste de sous-titres affichée ;
+    /// `subtitleAction` : le changement portait sur les sous-titres (sinon, sur l'audio : le choix de sous-titres
+    /// d'avant est gardé tel quel).
+    public static func remembering(audio: TrackTraits?, selected: TrackTraits?, subtitleAction: Bool,
+                                   previous: RememberedTracks?) -> RememberedTracks {
+        guard subtitleAction else {
+            return RememberedTracks(audio: audio, subtitle: previous?.subtitle, subtitleOff: previous?.subtitleOff)
+        }
+        if let s = selected {
+            // sous-titre externe (en ligne, fichier ajouté) : rien à retrouver dans l'épisode suivant, et surtout pas
+            // « aucun » ; la piste de la vidéo choisie avant reste retenue
+            if s.external { return RememberedTracks(audio: audio, subtitle: previous?.subtitle, subtitleOff: false) }
+            return RememberedTracks(audio: audio, subtitle: s, subtitleOff: false)
+        }
+        return RememberedTracks(audio: audio, subtitle: nil, subtitleOff: true)
+    }
 }
