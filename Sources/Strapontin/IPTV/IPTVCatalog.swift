@@ -35,8 +35,9 @@ extension IPTVVOD {
         for tag in ["MULTI", "VOSTFR", "VFF", "VFQ", "VF", "VO", "TRUEFRENCH", "FRENCH"] where up.contains(" \(tag) ") {
             parts.append(tag == "TRUEFRENCH" || tag == "FRENCH" ? "VF" : tag); break
         }
-        let (country, _) = IPTVCountry.stripPrefix(name)
-        if parts.count < 2, let c = country { parts.append(IPTVCountry.flag(c)) }
+        // le pays en tête (« FR| », « IT| », drapeau) ; « EN| » n'est pas un pays mais l'anglais : sans quoi deux
+        // versions ne se distinguent pas et le choix d'une version ne peut pas être retenu
+        if parts.count < 2, let c = IPTVCountry.prefixCountry(name) { parts.append(c == "EN" ? "EN" : IPTVCountry.flag(c)) }
         return parts.isEmpty ? "Standard" : parts.joined(separator: " · ")
     }
 
