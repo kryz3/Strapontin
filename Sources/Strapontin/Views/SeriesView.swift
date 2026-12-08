@@ -494,7 +494,12 @@ struct EpisodeRow: View {
             quiet("Rien à télécharger")
         case .unknown:
             // regardable en streaming : la recherche de téléchargement (ratée ou en cours) n'a pas à occuper la place
-            if !tracker.configured || streamable {
+            if streamable {
+                quiet("")
+            } else if store.configured, store.vodLookup.count == 0 {
+                // catalogue IPTV pas encore chargé (lancement) : le bouton de streaming peut encore venir
+                quiet("Catalogue en chargement…", busy: true)
+            } else if !tracker.configured {
                 quiet("")
             } else if series.releaseErrors[snap.season] != nil {
                 quiet("Non vérifié")
