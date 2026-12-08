@@ -10,6 +10,8 @@ struct SeriesFicheView: View {
     @ObservedObject private var downloads = DownloadsModel.shared
     @EnvironmentObject var store: LibraryStore
     @State private var showAllPacks = false
+    /// Taille de l'index IPTV : la fiche ouverte pendant son chargement (au lancement) recherche la série quand il arrive.
+    @State private var vodCount = IPTVStore.shared.vodLookup.count
 
     init(tmdbId: Int) {
         self.tmdbId = tmdbId
@@ -42,7 +44,8 @@ struct SeriesFicheView: View {
         .ignoresSafeArea(edges: .top)
         .background(Theme.background)
         .task { await series.load() }
-        .task(id: series.media?.title) {
+        .onReceive(IPTVStore.shared.$vodLookup.map(\.count).removeDuplicates()) { vodCount = $0 }
+        .task(id: "\(series.media?.title ?? "")|\(vodCount)") {
             if let m = series.media ?? item?.media {
                 await SeriesStreams.of(tmdbId).load(tmdbId: tmdbId, titles: [m.title, m.originalTitle ?? ""], year: m.year)
             }
