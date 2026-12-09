@@ -607,7 +607,6 @@ struct PreviewDetailView: View {
                     }
                     primaryActions(m).padding(.top, 8)
                     TitleChoiceSummary(key: key, kind: kind)
-                    if let e = tracker.error { Label(e, systemImage: "exclamationmark.triangle.fill").font(.system(size: 13)).foregroundStyle(.orange) }
                 }
                 .padding(.horizontal, Theme.margin)
                 .padding(.bottom, 40)
@@ -911,6 +910,8 @@ struct TrackerResultsSheet: View {
     @StateObject private var tracker = TrackerModel.shared
     @State private var versions: [RankedRelease] = []
     @State private var loading = true
+    /// Erreur de la recherche de cette feuille seulement (pas celles du suivi en arrière-plan).
+    @State private var searchError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -920,8 +921,10 @@ struct TrackerResultsSheet: View {
                 Spacer()
                 Button("Fermer") { isPresented = false }.keyboardShortcut(.cancelAction)
             }
-            if let e = tracker.error ?? tracker.grabErrors[media.key] { Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-            if !loading && versions.isEmpty { Text("Aucune version à télécharger trouvée.").foregroundStyle(.secondary) }
+            if let e = searchError ?? tracker.grabErrors[media.key].map({ "Téléchargement impossible : \($0)" }) {
+                Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            if !loading && versions.isEmpty && searchError == nil { Text("Aucune version à télécharger trouvée.").foregroundStyle(.secondary) }
             ScrollView {
                 VStack(spacing: 2) {
                     ForEach(Array(versions.enumerated()), id: \.element.id) { i, r in
@@ -936,7 +939,7 @@ struct TrackerResultsSheet: View {
         .frame(width: 760, height: 520)
         .background(Theme.background)
         .task {
-            do { versions = try await tracker.versions(for: media) } catch { tracker.error = error.localizedDescription }
+            do { versions = try await tracker.versions(for: media) } catch { searchError = error.localizedDescription }
             loading = false
         }
     }

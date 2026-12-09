@@ -128,7 +128,8 @@ struct ContentView: View {
         case .live: LiveTVView()
         case .myList: MyListPage()
         case .downloads: GridPage(title: "En téléchargement", items: [],
-                                  downloads: downloads.visibleEntries(store: store).filter { !$0.isDone })
+                                  downloads: downloads.visibleEntries(store: store).filter { !$0.isDone },
+                                  footer: AnyView(TrackerErrorNote())) { EmptyView() }
         }
     }
 
@@ -452,6 +453,23 @@ struct GridPage<Controls: View>: View {
             }
             .padding(.horizontal, Theme.margin)
             .padding(.vertical, 28)
+        }
+    }
+}
+
+/// Erreur du suivi automatique (vérification des sorties, envoi au moteur…) : sa place est avec les téléchargements,
+/// pas sur la fiche d'un titre qui n'y est pour rien.
+struct TrackerErrorNote: View {
+    @ObservedObject private var tracker = TrackerModel.shared
+
+    var body: some View {
+        if let e = tracker.error {
+            HStack(spacing: 10) {
+                Label("Recherche automatique des téléchargements : \(e)", systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13)).foregroundStyle(.orange).lineLimit(2)
+                Button { tracker.error = nil } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Masquer")
+            }
         }
     }
 }
