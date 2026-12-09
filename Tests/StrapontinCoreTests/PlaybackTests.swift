@@ -115,13 +115,24 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(c.secondsLeft, 6)
     }
 
-    func testUnknownCreditsNeverCutTheEpisode() {
-        var c = EndCard()
-        XCTAssertNil(play(&c, 2660, 2699.5, credits: nil))
-        XCTAssertTrue(c.visible)
-        XCTAssertEqual(c.secondsLeft, 1)
-        XCTAssertEqual(c.reachedEnd(next: .ready, autoplay: true), .playNext)
+    /// Générique non repéré (streaming) : 10 s de compte à partir de 30 s avant la fin, puis on enchaîne.
+    func testUnknownCreditsChainAfterTenSeconds() {
         XCTAssertEqual(EndCard.start(duration: hour, credits: nil), 2670)
+        var c = EndCard()
+        XCTAssertNil(play(&c, 2660, 2669.5, credits: nil))
+        XCTAssertFalse(c.visible)
+        XCTAssertNil(play(&c, 2670, 2670, credits: nil))
+        XCTAssertTrue(c.visible)
+        XCTAssertEqual(c.secondsLeft, 10)
+        XCTAssertEqual(play(&c, 2670.5, 2699.5, credits: nil), 2680)
+    }
+
+    func testUnknownCreditsCanStillBeWatched() {
+        var c = EndCard()
+        _ = play(&c, 2670, 2673, credits: nil)
+        c.dismiss()
+        XCTAssertNil(play(&c, 2673.5, 2699.5, credits: nil))
+        XCTAssertEqual(c.reachedEnd(next: .ready, autoplay: true), .stay)
     }
 
     func testDismissWatchesCreditsWithoutChaining() {

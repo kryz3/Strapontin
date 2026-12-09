@@ -208,7 +208,9 @@ public struct EndCard: Equatable, Sendable {
         let scene = credits.flatMap { d - $0.end > 2 ? $0.end : nil }
         sceneAfter = scene.flatMap { t < $0 - 1 ? $0 : nil }
         compact = scene.map { t >= $0 - 0.5 } ?? false
-        let cut = certain && scene == nil && credits != nil
+        // générique repéré et seul jusqu'à la fin : on le coupe après 10 s. Pas de générique repéré (streaming) :
+        // pareil, 10 s à partir de 30 s avant la fin (on perd au plus 20 s ; « Regarder le générique » reste possible)
+        let cut = (certain && scene == nil && credits != nil) || credits == nil
 
         visible = next != .none && (!dismissed || (ended && next == .ready))
         guard visible, next == .ready, autoplay, !dismissed, !ended, let anchor else {
@@ -220,7 +222,7 @@ public struct EndCard: Equatable, Sendable {
             show((end - t, end - anchor))
             return end < d - 0.5 && t >= end
         }
-        // pas sûr de ce qui reste : on compte jusqu'à la vraie fin, et on ne l'affiche qu'à 30 s
+        // générique incertain (dernier chapitre, scène après) : on compte jusqu'à la vraie fin, affiché à 30 s
         show(d - t <= Self.fallbackWindow ? (d - t, min(Self.fallbackWindow, d - start)) : nil)
         return false
     }
