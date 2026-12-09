@@ -102,3 +102,24 @@ final class IndexerPoolTests: XCTestCase {
         XCTAssertEqual(back, list)
     }
 }
+
+/// Source qui ne connaît un film que sous un titre (site qui nomme ses releases en français).
+private struct TitleOnlySource: IndexerSource {
+    let knownTitle: String
+    var movieCategories: [Int] { [2000] }
+    var tvCategories: [Int] { [5000] }
+    func search(_ query: String, categories: [Int], limit: Int, offset: Int) async throws -> [TorznabItem] { [] }
+    func searchMovie(title: String, year: Int?, tmdbId: Int?, imdbId: String?) async throws -> [TorznabItem] {
+        title == knownTitle ? [TorznabItem(title: "\(title) 2023 FRENCH 1080p WEB-X", guid: title, size: 1, categories: [2000])] : []
+    }
+    func searchTV(title: String, otherTitles: [String], season: Int?, episode: Int?, imdbId: String?, tvdbId: Int?) async throws -> [TorznabItem] { [] }
+    func fetchTorrent(_ item: TorznabItem) async throws -> TorrentPayload { .magnet("x") }
+}
+
+final class IndexerPoolTitleTests: XCTestCase {
+    func testMovieSearchAlsoTriesTheLocalTitle() async throws {
+        let pool = IndexerPool([.init(id: "fr", name: "FR", source: TitleOnlySource(knownTitle: "Winter Break"))])
+        let r = try await pool.searchMovie(title: "The Holdovers", otherTitles: ["Winter Break"], year: 2023, tmdbId: 1, imdbId: nil)
+        XCTAssertEqual(r.map(\.guid), ["Winter Break"])
+    }
+}

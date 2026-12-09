@@ -249,7 +249,7 @@ final class TrackerModel: ObservableObject {
         run { [self] in
             let t = try tracker()
             results = media.kind == .movie
-                ? try await t.searchMovie(title: media.originalTitle ?? media.title, year: media.year, tmdbId: media.tmdbId, imdbId: media.imdbId)
+                ? try await t.searchMovie(title: media.originalTitle ?? media.title, otherTitles: [media.title], year: media.year, tmdbId: media.tmdbId, imdbId: media.imdbId)
                 : try await t.searchTV(title: media.originalTitle ?? media.title, otherTitles: [media.title], season: season,
                                        episode: nil, imdbId: media.imdbId, tvdbId: media.tvdbId)
             await noteFailures(t)
@@ -306,7 +306,7 @@ final class TrackerModel: ObservableObject {
     func versions(for media: Media, season: Int? = nil, episode: Int? = nil) async throws -> [RankedRelease] {
         let t = try tracker()
         let items = media.kind == .movie
-            ? try await t.searchMovie(title: media.originalTitle ?? media.title, year: media.year, tmdbId: media.tmdbId, imdbId: media.imdbId)
+            ? try await t.searchMovie(title: media.originalTitle ?? media.title, otherTitles: [media.title], year: media.year, tmdbId: media.tmdbId, imdbId: media.imdbId)
             : try await t.searchTV(title: media.originalTitle ?? media.title, otherTitles: [media.title], season: season,
                                    episode: episode, imdbId: media.imdbId, tvdbId: media.tvdbId)
         let f = Follow(media: media)
@@ -540,7 +540,7 @@ final class TrackerModel: ObservableObject {
         do {
             let t = try tracker()
             let items = f.kind == .movie
-                ? try await t.searchMovie(title: f.originalTitle ?? f.title, year: f.year, tmdbId: f.tmdbId, imdbId: f.imdbId)
+                ? try await t.searchMovie(title: f.originalTitle ?? f.title, otherTitles: [f.title], year: f.year, tmdbId: f.tmdbId, imdbId: f.imdbId)
                 : try await t.searchTV(title: f.originalTitle ?? f.title, otherTitles: [f.title], season: nil, episode: nil,
                                        imdbId: f.imdbId, tvdbId: f.tvdbId)
             await apply(items, follows: [f])

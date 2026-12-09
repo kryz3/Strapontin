@@ -90,8 +90,20 @@ public actor IndexerPool {
         }
     }
 
-    public func searchMovie(title: String, year: Int?, tmdbId: Int?, imdbId: String?) async throws -> [TorznabItem] {
-        try await gather { try await $0.searchMovie(title: title, year: year, tmdbId: tmdbId, imdbId: imdbId) }
+    /// `otherTitles` : le titre français d'un film étranger, etc. Les sites qui nomment leurs releases dans leur langue
+    /// ne trouvent rien avec le seul titre original.
+    public func searchMovie(title: String, otherTitles: [String] = [], year: Int?, tmdbId: Int?, imdbId: String?) async throws -> [TorznabItem] {
+        var seen = Set([title.lowercased()])
+        let others = otherTitles.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+        return try await gather { s in
+            var all = try await s.searchMovie(title: title, year: year, tmdbId: tmdbId, imdbId: imdbId)
+            var ids = Set(all.map(\.id))
+            for t in others {
+                guard let more = try? await s.searchMovie(title: t, year: year, tmdbId: nil, imdbId: nil) else { continue }
+                for it in more where ids.insert(it.id).inserted { all.append(it) }
+            }
+            return all
+        }
     }
 
     public func searchTV(title: String, otherTitles: [String] = [], season: Int?, episode: Int?,
