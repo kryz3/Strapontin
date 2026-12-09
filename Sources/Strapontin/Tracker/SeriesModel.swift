@@ -88,11 +88,14 @@ final class SeriesModel: ObservableObject {
 
     /// Pour l'épisode suivant : TMDb seulement, pas de recherche sur l'indexeur à chaque lecture.
     func prepareNext(after season: Int) {
-        Task {
-            await load()
-            await loadEpisodes(season)
-            if let n = tmdbSeasons.first(where: { $0 > season }), season > 0 { await loadEpisodes(n) }
-        }
+        Task { await loadAround(season) }
+    }
+
+    /// La fiche, les épisodes de cette saison et de la suivante (TMDb, avec son cache disque).
+    func loadAround(_ season: Int) async {
+        await load()
+        await loadEpisodes(season)
+        if let n = tmdbSeasons.first(where: { $0 > season }), season > 0 { await loadEpisodes(n) }
     }
 
     func reloadEpisodes(_ season: Int) {

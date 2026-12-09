@@ -92,6 +92,12 @@ public enum CrossSource {
         if last.value.inProgress { return (last.key, last.value.position) }
         // à peine commencé (enchaîné automatiquement, puis fermé) : c'est encore celui-là
         if !last.value.watched { return (last.key, 0) }
+        // rien de chargé sur la série (lancement : ni épisodes TMDb ni streaming) : l'épisode d'après dans la saison,
+        // plutôt que de faire disparaître la série d'« À suivre » ; la vraie réponse remplace la supposition au chargement
+        if known.isEmpty, sources.isEmpty {
+            let guess = EpisodeKey(last.key.season, last.key.episode + 1)
+            return watch[guess]?.watched == true ? nil : (guess, 0)
+        }
         guard let n = next(after: last.key, known: known, sources: sources) else { return nil }
         if let p = watch[n.0], p.watched { return nil }
         return (n.0, 0)

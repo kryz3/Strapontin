@@ -54,6 +54,19 @@ final class WatchStateTests: XCTestCase {
                                    known: known, sources: src)
         XCTAssertEqual(c?.0, EpisodeKey(1, 5)); XCTAssertEqual(c?.resume, 0)
     }
+
+    /// Cas réel (HIMYM, 9 déc.) : S7E8 vu en entier en streaming, puis relance de l'app. Rien n'est encore chargé
+    /// sur la série (ni épisodes TMDb, ni streaming) : elle ne doit pas disparaître d'« À suivre ».
+    func testUpNextBeforeAnythingIsLoaded() {
+        var watch: [EpisodeKey: WatchPoint] = [:]
+        for e in 1...8 { watch[EpisodeKey(7, e)] = p(0, at: Double(e), watched: true) }
+        let guess = CrossSource.upNext(watch: watch, known: [], sources: [:])
+        XCTAssertEqual(guess?.0, EpisodeKey(7, 9)); XCTAssertEqual(guess?.resume, 0)
+        // une fois les épisodes connus, c'est eux qui décident (fin de saison : la suivante)
+        let known = (1...8).map { EpisodeKey(7, $0) } + [EpisodeKey(8, 1)]
+        XCTAssertEqual(CrossSource.upNext(watch: watch, known: known, sources: [:])?.0, EpisodeKey(8, 1))
+        XCTAssertNil(CrossSource.upNext(watch: watch, known: (1...8).map { EpisodeKey(7, $0) }, sources: [:]))  // fin de série
+    }
 }
 
 /// Cas relevés par l'audit du modèle : numérotation, spéciaux, homonymes, années.

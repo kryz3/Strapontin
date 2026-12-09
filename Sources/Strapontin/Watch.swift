@@ -120,6 +120,19 @@ struct ContinueEntry: Identifiable, Hashable {
 @MainActor
 enum ContinueWatching {
     private static let hiddenKey = "continueHidden"
+    /// Séries dont on a déjà lancé le chargement (épisodes TMDb, streaming) pour « À suivre » : une fois par lancement.
+    private static var warmed = Set<Int>()
+
+    /// Au lancement, rien n'est chargé sur une série qu'on n'a pas rouverte : sans ses épisodes, impossible de savoir
+    /// lequel suit. On les charge en arrière-plan, une fois, puis la rangée se recalcule.
+    private static func warm(_ id: Int, season: Int, title: String, year: Int?) {
+        guard warmed.insert(id).inserted else { return }
+        Task {
+            await SeriesModel.of(id).loadAround(season)
+            await SeriesStreams.of(id).load(tmdbId: id, titles: [title], year: year)
+            IPTVStore.shared.objectWillChange.send()
+        }
+    }
 
     /// Retiré d'« À suivre » (jusqu'à la prochaine lecture de ce titre).
     static func hide(_ mediaKey: String) {
@@ -161,12 +174,16 @@ enum ContinueWatching {
                     guard let t = Watch.title(fromStreamKey: key), let e = t.episode, let p = Watch.streamPoint(t) else { continue }
                     watch[e] = WatchMerge.latest(watch[e], p)
                 }
-                guard let last = watch.values.map(\.date).max(), last > hidden[mk] ?? 0 else { continue }
+                guard let lastSeen = watch.max(by: { $0.value.date < $1.value.date }), lastSeen.value.date > hidden[mk] ?? 0 else { continue }
+                let last = lastSeen.value.date
                 let series = SeriesModel.of(id)
                 let known = series.episodes.flatMap { s, eps in eps.keys.map { EpisodeKey(s, $0) } }
                 let streams = SeriesStreams.of(id)
                 var streamURLs: [EpisodeKey: String] = [:]
                 if let r = streams.ref { for e in iptv.episodes[r.id] ?? [] { streamURLs[EpisodeKey(e.season, e.episode)] = e.url } }
+                if series.episodes[lastSeen.key.season] == nil || streams.ref == nil {
+                    warm(id, season: lastSeen.key.season, title: info.title, year: info.year)
+                }
                 guard let up = CrossSource.upNext(watch: watch, known: known, sources: CrossSource.sources(files: files, streams: streamURLs))
                 else { continue }
                 let p = watch[up.0]
