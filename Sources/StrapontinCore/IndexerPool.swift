@@ -124,6 +124,9 @@ public actor IndexerPool {
     /// Au-delà, une source est laissée de côté pour cette recherche (les autres ne l'attendent pas indéfiniment).
     public var timeout: TimeInterval = 25
 
+    public struct NoAnswer: LocalizedError {
+        public var errorDescription: String? { "aucune réponse" }
+    }
     public struct SourceTimeout: LocalizedError {
         public var errorDescription: String? { "pas de réponse à temps" }
     }
@@ -147,30 +150,33 @@ public actor IndexerPool {
     private func gather(_ op: @escaping @Sendable (any IndexerSource) async throws -> [TorznabItem]) async throws -> [TorznabItem] {
         guard !entries.isEmpty else { throw TorznabError.noKey }
         let limit = timeout
-        let outcomes: [Result<[TorznabItem], Error>] = await withTaskGroup(of: (Int, Result<[TorznabItem], Error>).self) { group in
+        let (outcomes, durations): ([Result<[TorznabItem], Error>], [TimeInterval]) = await withTaskGroup(of: (Int, Result<[TorznabItem], Error>, TimeInterval).self) { group in
             for (i, e) in entries.enumerated() {
                 group.addTask {
-                    do { return (i, .success(try await Self.withTimeout(limit) { try await op(e.source) })) }
-                    catch { return (i, .failure(error)) }
+                    let t0 = Date()
+                    do { return (i, .success(try await Self.withTimeout(limit) { try await op(e.source) }), Date().timeIntervalSince(t0)) }
+                    catch { return (i, .failure(error), Date().timeIntervalSince(t0)) }
                 }
             }
             var out = [Result<[TorznabItem], Error>?](repeating: nil, count: entries.count)
-            for await (i, r) in group { out[i] = r }
+            var times = [TimeInterval](repeating: -1, count: entries.count)
+            for await (i, r, t) in group { out[i] = r; times[i] = t }
             // une source sans réponse est dite comme telle, jamais confondue avec la suivante
-            return out.map { $0 ?? .failure(SourceTimeout()) }
+            return (out.map { $0 ?? .failure(NoAnswer()) }, times)
         }
         var lists: [[TorznabItem]] = []
         var failed: [(name: String, message: String)] = []
         var lines: [String] = []
         var firstError: Error?
-        for (e, r) in zip(entries, outcomes) {
+        for (n, (e, r)) in zip(entries, outcomes).enumerated() {
+            let dt = n < durations.count ? String(format: " en %.1f s", durations[n]) : ""
             switch r {
             case .success(let items):
                 lists.append(items.map { var it = $0; it.sourceId = e.id; return it })
-                lines.append("\(e.name) : \(items.count)")
+                lines.append("\(e.name) : \(items.count)\(dt)")
             case .failure(let err):
                 failed.append((e.name, err.localizedDescription))
-                lines.append("\(e.name) : échec (\(err.localizedDescription))")
+                lines.append("\(e.name) : échec (\(err.localizedDescription))\(dt)")
                 firstError = firstError ?? err
             }
         }
