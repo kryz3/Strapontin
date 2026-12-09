@@ -1,0 +1,145 @@
+import Foundation
+
+/// Une source de releases : un indexeur Torznab, ou tout autre moyen de chercher et de récupérer des torrents.
+public protocol IndexerSource: Sendable {
+    var movieCategories: [Int] { get }
+    var tvCategories: [Int] { get }
+    func search(_ query: String, categories: [Int], limit: Int, offset: Int) async throws -> [TorznabItem]
+    func searchMovie(title: String, year: Int?, tmdbId: Int?, imdbId: String?) async throws -> [TorznabItem]
+    func searchTV(title: String, otherTitles: [String], season: Int?, episode: Int?,
+                  imdbId: String?, tvdbId: Int?) async throws -> [TorznabItem]
+    func fetchTorrent(_ item: TorznabItem) async throws -> TorrentPayload
+}
+
+extension TorznabClient: IndexerSource {}
+
+/// Réglages d'une source, enregistrés avec l'app (la clé, elle, est dans son propre fichier 0600).
+public struct IndexerConfig: Codable, Identifiable, Hashable, Sendable {
+    public enum Kind: String, Codable, Sendable { case torznab }
+
+    /// Identifiant stable : sert au nom du fichier de clé et à relier un résultat à sa source.
+    public var id: String
+    public var name: String
+    public var kind: Kind
+    /// URL complète de l'API Torznab.
+    public var endpoint: String
+    public var enabled: Bool
+    /// Catégories Newznab, séparées par des virgules (vide = 2000 pour les films, 5000 pour les séries).
+    public var movieCategories: String
+    public var tvCategories: String
+    /// Venue de la configuration de build (.env), tant qu'on n'y a pas touché.
+    public var fromBuild: Bool
+
+    /// La source reprise des versions à un seul indexeur : sa clé reste dans « indexer-key ».
+    public static let primaryId = "principal"
+
+    public init(id: String = UUID().uuidString, name: String, kind: Kind = .torznab, endpoint: String = "",
+                enabled: Bool = true, movieCategories: String = "", tvCategories: String = "", fromBuild: Bool = false) {
+        self.id = id; self.name = name; self.kind = kind; self.endpoint = endpoint; self.enabled = enabled
+        self.movieCategories = movieCategories; self.tvCategories = tvCategories; self.fromBuild = fromBuild
+    }
+
+    /// Réglages des versions à un seul indexeur → première source de la liste. Rien de réglé = liste vide.
+    public static func migrate(endpoint: String?, movieCategories: String?, tvCategories: String?,
+                               fromBuild: Bool, hasKey: Bool) -> [IndexerConfig] {
+        let e = (endpoint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !e.isEmpty || hasKey else { return [] }
+        return [IndexerConfig(id: primaryId, name: URL(string: e)?.host ?? "Indexeur", endpoint: e,
+                              movieCategories: movieCategories ?? "", tvCategories: tvCategories ?? "",
+                              fromBuild: fromBuild)]
+    }
+
+    public static func categories(_ s: String) -> [Int] {
+        s.split(whereSeparator: { $0 == "," || $0 == " " }).compactMap { Int($0) }
+    }
+}
+
+/// Plusieurs sources interrogées ensemble, dans l'ordre de priorité. Une source en panne ne fait jamais échouer
+/// la recherche : on garde ce que les autres ont trouvé (c'est ce qui fait d'elles des sources de secours), et
+/// l'erreur n'est levée que si toutes ont échoué. Les doublons (même empreinte, ou même nom de release) sont
+/// gardés une fois, chez la source la plus prioritaire.
+public actor IndexerPool {
+    public struct Entry: Sendable {
+        public var id: String
+        public var name: String
+        public var source: any IndexerSource
+        public init(id: String, name: String, source: any IndexerSource) { self.id = id; self.name = name; self.source = source }
+    }
+
+    public let entries: [Entry]
+    /// Sources en échec lors de la dernière recherche : nom → message.
+    public private(set) var failures: [(name: String, message: String)] = []
+
+    public init(_ entries: [Entry]) { self.entries = entries }
+
+    public var isEmpty: Bool { entries.isEmpty }
+
+    /// Recherche libre (`query` vide = derniers ajouts). `kind` nil = films et séries.
+    public func search(_ query: String, kind: MediaKind?, limit: Int = 100) async throws -> [TorznabItem] {
+        try await gather { s in
+            let cats = kind == .movie ? s.movieCategories : kind == .tv ? s.tvCategories : s.movieCategories + s.tvCategories
+            return try await s.search(query, categories: cats, limit: limit, offset: 0)
+        }
+    }
+
+    public func searchMovie(title: String, year: Int?, tmdbId: Int?, imdbId: String?) async throws -> [TorznabItem] {
+        try await gather { try await $0.searchMovie(title: title, year: year, tmdbId: tmdbId, imdbId: imdbId) }
+    }
+
+    public func searchTV(title: String, otherTitles: [String] = [], season: Int?, episode: Int?,
+                         imdbId: String?, tvdbId: Int? = nil) async throws -> [TorznabItem] {
+        try await gather {
+            try await $0.searchTV(title: title, otherTitles: otherTitles, season: season, episode: episode,
+                                  imdbId: imdbId, tvdbId: tvdbId)
+        }
+    }
+
+    /// Le .torrent (ou le magnet) chez la source qui a donné ce résultat.
+    public func fetchTorrent(_ item: TorznabItem) async throws -> TorrentPayload {
+        guard let e = entries.first(where: { $0.id == item.sourceId }) ?? entries.first else { throw TorznabError.noKey }
+        return try await e.source.fetchTorrent(item)
+    }
+
+    private func gather(_ op: @escaping @Sendable (any IndexerSource) async throws -> [TorznabItem]) async throws -> [TorznabItem] {
+        guard !entries.isEmpty else { throw TorznabError.noKey }
+        let outcomes = await withTaskGroup(of: (Int, Result<[TorznabItem], Error>).self) { group in
+            for (i, e) in entries.enumerated() {
+                group.addTask {
+                    do { return (i, .success(try await op(e.source))) } catch { return (i, .failure(error)) }
+                }
+            }
+            var out = [Result<[TorznabItem], Error>?](repeating: nil, count: entries.count)
+            for await (i, r) in group { out[i] = r }
+            return out.compactMap { $0 }
+        }
+        var lists: [[TorznabItem]] = []
+        var failed: [(name: String, message: String)] = []
+        var firstError: Error?
+        for (e, r) in zip(entries, outcomes) {
+            switch r {
+            case .success(let items):
+                lists.append(items.map { var it = $0; it.sourceId = e.id; return it })
+            case .failure(let err):
+                failed.append((e.name, err.localizedDescription))
+                firstError = firstError ?? err
+            }
+        }
+        failures = failed
+        if lists.isEmpty, let firstError { throw firstError }
+        return Self.merge(lists)
+    }
+
+    /// Réunit les listes dans l'ordre de priorité, sans doublon.
+    public static func merge(_ lists: [[TorznabItem]]) -> [TorznabItem] {
+        var seen = Set<String>(), out: [TorznabItem] = []
+        for list in lists {
+            for it in list {
+                let keys = [it.infoHash.map { "h:" + $0.lowercased() }, "n:" + it.releaseName.lowercased()].compactMap { $0 }
+                if keys.contains(where: seen.contains) { continue }
+                seen.formUnion(keys)
+                out.append(it)
+            }
+        }
+        return out
+    }
+}

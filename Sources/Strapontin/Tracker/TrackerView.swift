@@ -31,6 +31,12 @@ struct TrackerView: View {
                     Label(e, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange).padding(.horizontal, 12).padding(.bottom, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                } else if let w = model.sourceWarnings {
+                    // une source en panne : les résultats des autres restent affichés
+                    Label("Source indisponible, résultats des autres sources seulement. \(w)", systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.secondary).font(.callout).lineLimit(3)
+                        .padding(.horizontal, 12).padding(.bottom, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 switch pane {
                 case 0: searchPane
@@ -189,39 +195,19 @@ struct TrackerButtons: View {
 /// Onglet de réglages « Indexeur ».
 struct TrackerSettings: View {
     @StateObject private var model = TrackerModel.shared
-    @State private var test: String?
 
     var body: some View {
         Form {
-            Section {
-                TextField("Adresse de l'API Torznab", text: $model.endpoint, prompt: Text("https://indexeur.exemple/api"))
-                SecureField("Clé API", text: $model.apiKey)
-                HStack {
-                    Button("Tester") {
-                        Task {
-                            do {
-                                let caps = try await model.makeClient().caps()
-                                test = "✓ Connecté (\(caps.categories.count) catégories)"
-                            } catch { test = error.localizedDescription }
-                        }
-                    }
-                    if let test { Text(test).foregroundStyle(.secondary).lineLimit(2) }
-                }
-            } footer: {
-                if model.fromBuild {
-                    Text("Fourni par la configuration de build (.env). Modifie un champ pour utiliser tes propres réglages.")
-                        .foregroundStyle(.secondary)
-                }
-                Text("L'adresse complète de l'API Torznab : celle de ton indexeur, ou celle que donne Jackett / Prowlarr pour lui. La clé API (pas une passkey) reste sur ce Mac, dans un fichier que toi seul peux lire.")
-                    .foregroundStyle(.secondary)
+            ForEach(Array(model.indexers.enumerated()), id: \.element.id) { i, ix in
+                IndexerSection(ix: ix, index: i, count: model.indexers.count)
             }
             Section {
-                TextField("Films", text: $model.movieCategories, prompt: Text("2000"))
-                TextField("Séries", text: $model.tvCategories, prompt: Text("5000"))
-            } header: {
-                Text("Catégories")
+                Button {
+                    model.addIndexer()
+                } label: { Label("Ajouter une source", systemImage: "plus") }
             } footer: {
-                Text("Numéros de catégories Newznab, séparés par des virgules. Vide = catégories standard.").foregroundStyle(.secondary)
+                Text("Toutes les sources actives sont interrogées ensemble. En cas de doublon, la première de la liste l'emporte ; si l'une est en panne, les autres prennent le relais. Les adresses sont celles d'une API Torznab : ton indexeur, ou ce que donne Jackett / Prowlarr pour lui. Les clés API (pas des passkeys) restent sur ce Mac, dans des fichiers que toi seul peux lire.")
+                    .foregroundStyle(.secondary)
             }
             Section("Suivi automatique") {
                 Toggle("Télécharger tout seul les films et séries suivis", isOn: $model.autoEnabled)
@@ -233,5 +219,65 @@ struct TrackerSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// Une source dans les réglages : adresse, clé, catégories, ordre.
+private struct IndexerSection: View {
+    let ix: IndexerConfig
+    let index: Int
+    let count: Int
+    @StateObject private var model = TrackerModel.shared
+    @State private var test: String?
+    @State private var showCategories = false
+
+    private func binding<T>(_ path: WritableKeyPath<IndexerConfig, T>, resetsBuild: Bool = true) -> Binding<T> {
+        Binding(get: { (model.indexers.first { $0.id == ix.id } ?? ix)[keyPath: path] },
+                set: { v in
+                    guard let i = model.indexers.firstIndex(where: { $0.id == ix.id }) else { return }
+                    model.indexers[i][keyPath: path] = v
+                    if resetsBuild { model.indexers[i].fromBuild = false }
+                })
+    }
+
+    var body: some View {
+        Section {
+            TextField("Nom", text: binding(\.name, resetsBuild: false))
+            Toggle("Active", isOn: binding(\.enabled, resetsBuild: false))
+            TextField("Adresse de l'API Torznab", text: binding(\.endpoint), prompt: Text("https://indexeur.exemple/api"))
+            SecureField("Clé API", text: Binding(get: { model.key(for: ix.id) }, set: { model.setKey($0, for: ix.id) }))
+            DisclosureGroup("Catégories", isExpanded: $showCategories) {
+                TextField("Films", text: binding(\.movieCategories, resetsBuild: false), prompt: Text("2000"))
+                TextField("Séries", text: binding(\.tvCategories, resetsBuild: false), prompt: Text("5000"))
+                Text("Numéros de catégories Newznab, séparés par des virgules. Vide = catégories standard.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Tester") {
+                    let current = model.indexers.first { $0.id == ix.id } ?? ix
+                    Task {
+                        do {
+                            let caps = try await model.makeClient(current).caps()
+                            test = "✓ Connecté (\(caps.categories.count) catégories)"
+                        } catch { test = error.localizedDescription }
+                    }
+                }
+                if let test { Text(test).foregroundStyle(.secondary).lineLimit(2) }
+                Spacer()
+                Button { model.moveIndexer(ix.id, by: -1) } label: { Image(systemName: "arrow.up") }
+                    .disabled(index == 0).help("Plus prioritaire")
+                Button { model.moveIndexer(ix.id, by: 1) } label: { Image(systemName: "arrow.down") }
+                    .disabled(index == count - 1).help("Moins prioritaire")
+                Button(role: .destructive) { model.removeIndexer(ix.id) } label: { Image(systemName: "trash") }
+                    .help("Retirer cette source et sa clé")
+            }
+        } header: {
+            Text(index == 0 ? "Source principale" : "Source de secours \(index)")
+        } footer: {
+            if ix.fromBuild {
+                Text("Fournie par la configuration de build (.env). Modifie l'adresse ou la clé pour utiliser tes propres réglages.")
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }

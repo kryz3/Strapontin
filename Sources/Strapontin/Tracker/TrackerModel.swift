@@ -6,21 +6,16 @@ import StrapontinCore
 final class TrackerModel: ObservableObject {
     static let shared = TrackerModel()
 
-    @Published var apiKey: String {
+    /// Les sources, dans l'ordre de priorité : toutes sont interrogées, la première l'emporte sur un doublon,
+    /// les suivantes servent de secours quand elle est en panne ou n'a rien.
+    @Published var indexers: [IndexerConfig] {
         didSet {
-            let k = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            if k.isEmpty { try? FileManager.default.removeItem(at: Self.keyURL) } else { SecretFile.write(k, to: Self.keyURL) }
-            client = nil
-            fromBuild = false
+            if let data = try? JSONEncoder().encode(indexers) { d.set(data, forKey: "indexers") }
+            pool = nil
         }
     }
-    /// URL complète de l'API Torznab de l'indexeur (Jackett, Prowlarr ou l'indexeur lui-même).
-    @Published var endpoint: String { didSet { d.set(endpoint, forKey: "indexerURL"); client = nil; fromBuild = false } }
-    /// Indexeur venu de la configuration de build (.env), tant qu'on n'a pas touché aux réglages.
-    @Published private(set) var fromBuild: Bool { didSet { d.set(fromBuild, forKey: "indexerFromBuild") } }
-    /// Catégories Newznab, séparées par des virgules (vide = 2000 pour les films, 5000 pour les séries).
-    @Published var movieCategories: String { didSet { d.set(movieCategories, forKey: "indexerMovieCategories"); client = nil } }
-    @Published var tvCategories: String { didSet { d.set(tvCategories, forKey: "indexerTVCategories"); client = nil } }
+    /// Clés API, par source (chacune dans son fichier 0600).
+    @Published private(set) var keys: [String: String] = [:]
     @Published var autoEnabled: Bool { didSet { d.set(autoEnabled, forKey: "trackerAuto"); restartLoop() } }
     @Published var checkMinutes: Int { didSet { d.set(checkMinutes, forKey: "trackerMinutes"); restartLoop() } }
     @Published var prefs: GrabPreferences { didSet { saveState() } }
@@ -34,7 +29,7 @@ final class TrackerModel: ObservableObject {
     @Published var log: [String] = []
 
     private let d = UserDefaults.standard
-    private var client: TorznabClient?
+    private var pool: IndexerPool?
     private var incompleteChecked = false
     private var loop: Task<Void, Never>?
     private let stateURL: URL
@@ -43,6 +38,12 @@ final class TrackerModel: ObservableObject {
     static var keyURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Strapontin/indexer-key")
+    }
+
+    /// Fichier de clé d'une source ; celle reprise de l'indexeur unique garde « indexer-key ».
+    static func keyURL(for id: String) -> URL {
+        id == IndexerConfig.primaryId ? keyURL
+            : keyURL.deletingLastPathComponent().appendingPathComponent("indexer-\(id)-key")
     }
 
     /// Versions d'avant l'indexeur générique : un seul indexeur, clé dans « Strapontin/<nom>-key ». Elle est recopiée
@@ -89,12 +90,26 @@ final class TrackerModel: ObservableObject {
     private init() {
         Self.migrateLegacyKey()
         Self.adoptBuiltInIndexer()
-        // STRAPONTIN_INDEXER_KEY : essais dans une copie isolée de l'app, sans recopier la clé (rien n'est écrit : pas de didSet dans init)
-        apiKey = ProcessInfo.processInfo.environment["STRAPONTIN_INDEXER_KEY"].flatMap { $0.isEmpty ? nil : $0 } ?? SecretFile.read(Self.keyURL) ?? ""
-        endpoint = d.string(forKey: "indexerURL") ?? ""
-        fromBuild = d.bool(forKey: "indexerFromBuild")
-        movieCategories = d.string(forKey: "indexerMovieCategories") ?? ""
-        tvCategories = d.string(forKey: "indexerTVCategories") ?? ""
+        // Versions à un seul indexeur : ses réglages deviennent la première source (les anciennes clés restent,
+        // pour une ancienne version de l'app). Rien n'est écrit ici : pas de didSet dans init.
+        let list: [IndexerConfig]
+        if let data = d.data(forKey: "indexers"), let saved = try? JSONDecoder().decode([IndexerConfig].self, from: data) {
+            list = saved
+        } else {
+            list = IndexerConfig.migrate(endpoint: d.string(forKey: "indexerURL"),
+                                             movieCategories: d.string(forKey: "indexerMovieCategories"),
+                                             tvCategories: d.string(forKey: "indexerTVCategories"),
+                                             fromBuild: d.bool(forKey: "indexerFromBuild"),
+                                             hasKey: SecretFile.read(Self.keyURL) != nil)
+        }
+        indexers = list
+        var k: [String: String] = [:]
+        for ix in list { k[ix.id] = SecretFile.read(Self.keyURL(for: ix.id)) }
+        // STRAPONTIN_INDEXER_KEY : essais dans une copie isolée de l'app, sans recopier la clé
+        if let e = ProcessInfo.processInfo.environment["STRAPONTIN_INDEXER_KEY"], !e.isEmpty, let first = list.first {
+            k[first.id] = e
+        }
+        keys = k
         autoEnabled = d.object(forKey: "trackerAuto") == nil ? true : d.bool(forKey: "trackerAuto")
         checkMinutes = d.object(forKey: "trackerMinutes") as? Int ?? 15
         prefs = GrabPreferences()
@@ -105,28 +120,67 @@ final class TrackerModel: ObservableObject {
         loadState()
     }
 
-    var configured: Bool {
-        (!apiKey.trimmingCharacters(in: .whitespaces).isEmpty && !endpoint.trimmingCharacters(in: .whitespaces).isEmpty)
-            || EssaiHarness.fakeTracker != nil
+    /// Une source prête : active, avec une adresse et une clé.
+    func isReady(_ ix: IndexerConfig) -> Bool {
+        ix.enabled && !ix.endpoint.trimmingCharacters(in: .whitespaces).isEmpty
+            && !(keys[ix.id] ?? "").trimmingCharacters(in: .whitespaces).isEmpty
     }
 
-    static func categories(_ s: String) -> [Int] {
-        s.split(whereSeparator: { $0 == "," || $0 == " " }).compactMap { Int($0) }
+    var configured: Bool { indexers.contains(where: isReady) || EssaiHarness.fakeTracker != nil }
+
+    func key(for id: String) -> String { keys[id] ?? "" }
+
+    func setKey(_ value: String, for id: String) {
+        let k = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = Self.keyURL(for: id)
+        if k.isEmpty { try? FileManager.default.removeItem(at: url) } else { SecretFile.write(k, to: url) }
+        keys[id] = k.isEmpty ? nil : k
+        if let i = indexers.firstIndex(where: { $0.id == id }), indexers[i].fromBuild { indexers[i].fromBuild = false }
+        pool = nil
     }
 
-    /// Client pour l'adresse et la clé données (bouton « Tester » des réglages compris).
-    func makeClient(endpoint: String? = nil, apiKey: String? = nil) -> TorznabClient {
-        TorznabClient(endpoint: endpoint ?? self.endpoint, apiKey: apiKey ?? self.apiKey,
-                      movieCategories: Self.categories(movieCategories), tvCategories: Self.categories(tvCategories))
+    func addIndexer() {
+        indexers.append(IndexerConfig(name: "Source \(indexers.count + 1)"))
     }
 
-    private func tracker() throws -> TorznabClient {
+    /// Retire une source et sa clé.
+    func removeIndexer(_ id: String) {
+        indexers.removeAll { $0.id == id }
+        setKey("", for: id)
+    }
+
+    func moveIndexer(_ id: String, by offset: Int) {
+        guard let i = indexers.firstIndex(where: { $0.id == id }), indexers.indices.contains(i + offset) else { return }
+        indexers.swapAt(i, i + offset)
+    }
+
+    /// Client pour une source (bouton « Tester » des réglages compris).
+    func makeClient(_ ix: IndexerConfig) -> TorznabClient {
+        TorznabClient(endpoint: ix.endpoint, apiKey: key(for: ix.id),
+                      movieCategories: IndexerConfig.categories(ix.movieCategories),
+                      tvCategories: IndexerConfig.categories(ix.tvCategories))
+    }
+
+    private func tracker() throws -> IndexerPool {
         guard configured else { throw TorznabError.noKey }
-        if let client { return client }
+        if let pool { return pool }
         // copie d'essai : indexeur factice local (torrents publics), sans la clé
-        let c = EssaiHarness.fakeTracker.map { TorznabClient(endpoint: $0, apiKey: "essai") } ?? makeClient()
-        client = c
-        return c
+        let p: IndexerPool
+        if let fake = EssaiHarness.fakeTracker {
+            p = IndexerPool([.init(id: "essai", name: "Essai", source: TorznabClient(endpoint: fake, apiKey: "essai"))])
+        } else {
+            p = IndexerPool(indexers.filter(isReady).map { .init(id: $0.id, name: $0.name, source: makeClient($0)) })
+        }
+        pool = p
+        return p
+    }
+
+    /// Sources en panne lors de la dernière recherche, à afficher sans masquer les résultats des autres.
+    @Published private(set) var sourceWarnings: String?
+
+    private func noteFailures(_ p: IndexerPool) async {
+        let f = await p.failures
+        sourceWarnings = f.isEmpty ? nil : f.map { "\($0.name) : \($0.message)" }.joined(separator: "\n")
     }
 
     // MARK: recherche manuelle
@@ -135,8 +189,8 @@ final class TrackerModel: ObservableObject {
         // « Tout » = films + séries : sans catégorie, un indexeur renvoie aussi le reste (livres, musique…)
         run { [self] in
             let t = try tracker()
-            let cats = kind == .movie ? t.movieCategories : kind == .tv ? t.tvCategories : t.movieCategories + t.tvCategories
-            results = try await t.search(q, categories: cats)
+            results = try await t.search(q, kind: kind)
+            await noteFailures(t)
         }
     }
 
@@ -148,6 +202,7 @@ final class TrackerModel: ObservableObject {
                 ? try await t.searchMovie(title: media.originalTitle ?? media.title, year: media.year, tmdbId: media.tmdbId, imdbId: media.imdbId)
                 : try await t.searchTV(title: media.originalTitle ?? media.title, otherTitles: [media.title], season: season,
                                        episode: nil, imdbId: media.imdbId, tvdbId: media.tvdbId)
+            await noteFailures(t)
         }
     }
 
@@ -159,7 +214,7 @@ final class TrackerModel: ObservableObject {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         var items = availabilityCache[q]
         if items == nil {
-            items = try? await t.search(q, categories: t.movieCategories + t.tvCategories)
+            items = try? await t.search(q, kind: nil)
             if let items { availabilityCache[q] = items }
         }
         guard let items else { return [:] }
@@ -422,7 +477,8 @@ final class TrackerModel: ObservableObject {
         guard configured, TorrentEngine.shared.available, !follows.isEmpty else { return }
         do {
             let t = try tracker()
-            let items = try await t.search("", categories: t.movieCategories + t.tvCategories, limit: 100)
+            let items = try await t.search("", kind: nil, limit: 100)
+            for f in await t.failures { note("✗ \(f.name) : \(f.message)") }
             lastCheck = Date()
             await apply(items, follows: follows)
         } catch {
@@ -492,7 +548,7 @@ final class TrackerModel: ObservableObject {
         if log.count > 200 { log.removeLast(log.count - 200) }
     }
 
-    // MARK: persistance (la clé API est dans son propre fichier, indexer-key, pas ici)
+    // MARK: persistance (les clés API sont dans leurs propres fichiers, pas ici)
 
     private struct State: Codable { var follows: [Follow]; var history: [GrabRecord]; var prefs: GrabPreferences }
 

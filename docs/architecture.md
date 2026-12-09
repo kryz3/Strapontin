@@ -10,7 +10,7 @@ Tout ce qui se décide sans écran, et qui est testé (`Tests/StrapontinCoreTest
 |---|---|
 | `FilenameParser`, `LibraryScanner` | noms de release → titre, année, saison, épisode, qualité ; parcours des dossiers |
 | `TMDbClient`, `TMDbClient+Discover`, `CatalogSearch` | fiches, épisodes, tendances, recherche |
-| `TorznabClient`, `ReleasePicker`, `AutoGrab` | indexeur Torznab, classement des versions, suivi automatique |
+| `TorznabClient`, `IndexerPool`, `ReleasePicker`, `AutoGrab` | indexeurs Torznab (plusieurs sources, secours dans l'ordre), classement des versions, suivi automatique |
 | `TransmissionClient`, `QbitClient`, `TorrentClient`, `Downloads` | moteurs de téléchargement et lien torrent ↔ fiche |
 | `Episodes`, `NextEpisode` | état de chaque épisode, épisode suivant et pistes gardées |
 | `AudioFingerprint`, `PlaybackMarkers` | intro / générique repérés au son, carte « Épisode suivant » |
@@ -39,5 +39,5 @@ Module système qui expose libmpv (installé par Homebrew, puis embarqué dans l
 | `~/Library/Application Support/Strapontin/library.json` | fiches et fichiers de la bibliothèque |
 | `…/downloads.json` | lien torrent ↔ fiche |
 | `…/tracker.json` | suivis, historique, préférences de version |
-| `…/indexer-key` | clé de l'indexeur (fichier 0600) |
+| `…/indexer-key`, `…/indexer-<id>-key` | clés des sources (fichiers 0600) ; la première reprend l'indexeur unique d'avant |
 | `…/Transmission/` | configuration et fichiers en cours du moteur intégré |

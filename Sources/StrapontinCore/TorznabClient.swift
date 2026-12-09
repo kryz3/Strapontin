@@ -45,6 +45,8 @@ public struct TorznabItem: Identifiable, Hashable, Sendable {
 
     public var leechers: Int?
     public var season: Int?
+    /// Source qui a donné ce résultat (plusieurs indexeurs) : c'est chez elle qu'on récupère le torrent.
+    public var sourceId: String? = nil
 
     public var isFreeleech: Bool { downloadFactor == 0 }
 
