@@ -10,13 +10,20 @@ struct SeriesFicheView: View {
     @ObservedObject private var downloads = DownloadsModel.shared
     @EnvironmentObject var store: LibraryStore
     @State private var showAllPacks = false
+    /// Section « Saison N complète » : repliée par défaut quand la série se regarde en streaming (nil = réglage par défaut).
+    @State private var packsOpen: Bool?
+    @ObservedObject private var streams: SeriesStreams
     /// Taille de l'index IPTV : la fiche ouverte pendant son chargement (au lancement) recherche la série quand il arrive.
     @State private var vodCount = IPTVStore.shared.vodLookup.count
 
     init(tmdbId: Int) {
         self.tmdbId = tmdbId
         series = SeriesModel.of(tmdbId)
+        streams = SeriesStreams.of(tmdbId)
     }
+
+    /// Regardable en streaming : le téléchargement (et ses erreurs) passe au second plan.
+    private var streamable: Bool { streams.ref != nil }
 
     var body: some View {
         let item = store.item(id: series.key)
@@ -218,7 +225,8 @@ struct SeriesFicheView: View {
                 HStack(spacing: 10) { SeasonActions(series: series, snap: snap, prominent: false) }
                     .padding(.horizontal, Theme.margin)
             }
-            if let e = series.releaseErrors[snap.season] {
+            // en streaming, l'échec de la recherche de téléchargements ne gêne pas : il est dit, discrètement, dans « Saison N complète »
+            if !streamable, let e = series.releaseErrors[snap.season] {
                 HStack(spacing: 10) {
                     Label("Recherche des versions : \(e)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).lineLimit(2)
                     Button("Réessayer") { series.show(season: snap.season) }.buttonStyle(.link)
@@ -259,8 +267,17 @@ struct SeriesFicheView: View {
 
     private func packs(_ m: Media, _ snap: SeriesModel.Snapshot) -> some View {
         VStack(alignment: .leading, spacing: 14) {
+            let open = packsOpen ?? !streamable
             HStack(alignment: .firstTextBaseline, spacing: 16) {
-                Text(snap.season == 0 ? "Spéciaux au complet" : "Saison \(snap.season) complète").font(.system(size: 21, weight: .bold))
+                let title = snap.season == 0 ? "Spéciaux au complet" : "Saison \(snap.season) complète"
+                if streamable || packsOpen != nil {
+                    Button { withAnimation { packsOpen = !open } } label: {
+                        Label(title, systemImage: open ? "chevron.down" : "chevron.right").font(.system(size: 21, weight: .bold))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(title).font(.system(size: 21, weight: .bold))
+                }
                 if !snap.packs.isEmpty {
                     Text("\(snap.packs.count)").font(.system(size: 17, weight: .semibold)).foregroundStyle(.secondary)
                 }
@@ -270,6 +287,14 @@ struct SeriesFicheView: View {
                     .buttonStyle(.link)
                     .simultaneousGesture(TapGesture().onEnded { tracker.searchContext = m })
             }
+            if streamable, let e = series.releaseErrors[snap.season] {
+                HStack(spacing: 8) {
+                    Text("Recherche des versions : \(e)").lineLimit(2)
+                    Button("Réessayer") { series.show(season: snap.season) }.buttonStyle(.link)
+                }
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            if open {
             if series.releases[snap.season] != nil, snap.packs.isEmpty {
                 Text("Pas de saison complète à télécharger.").foregroundStyle(.secondary)
             } else if snap.busy, !snap.packs.isEmpty {
@@ -289,6 +314,7 @@ struct SeriesFicheView: View {
                     withAnimation { showAllPacks.toggle() }
                 }
                 .buttonStyle(.link).font(.system(size: 13, weight: .medium))
+            }
             }
         }
         .padding(.horizontal, Theme.margin)
