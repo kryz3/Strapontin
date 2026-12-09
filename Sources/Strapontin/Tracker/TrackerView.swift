@@ -195,6 +195,7 @@ struct TrackerButtons: View {
 /// Onglet de réglages « Indexeur ».
 struct TrackerSettings: View {
     @StateObject private var model = TrackerModel.shared
+    @State private var picking = false
 
     var body: some View {
         Form {
@@ -203,11 +204,16 @@ struct TrackerSettings: View {
             }
             Section {
                 HStack {
-                    Button { model.addIndexer(.site) } label: { Label("Ajouter un site", systemImage: "globe") }
-                    Button { model.addIndexer(.torznab) } label: { Label("Ajouter une API Torznab", systemImage: "plus") }
+                    Button { picking = true } label: { Label("Ajouter un site public…", systemImage: "globe") }
+                        .buttonStyle(.borderedProminent)
+                    Menu {
+                        Button("API Torznab (indexeur privé, Jackett, Prowlarr)") { model.addIndexer(.torznab) }
+                        Button("Site par sa définition Prowlarr") { model.addIndexer(.site) }
+                    } label: { Label("Autre source", systemImage: "plus") }
+                    .fixedSize()
                 }
             } footer: {
-                Text("Toutes les sources actives sont interrogées ensemble. En cas de doublon, la première de la liste l'emporte ; si l'une est en panne, les autres prennent le relais. Un site public se branche par le nom de sa définition Prowlarr, lu directement par Strapontin. Une API Torznab : ton indexeur, ou ce que donne Jackett / Prowlarr pour lui ; les clés API (pas des passkeys) restent sur ce Mac, dans des fichiers que toi seul peux lire.")
+                Text("Toutes les sources actives sont interrogées ensemble, et leurs résultats réunis. En cas de doublon, la plus haute dans la liste l'emporte ; si l'une est en panne, les autres répondent quand même. Les sites publics ne demandent ni compte ni clé. Les clés API d'un indexeur privé restent sur ce Mac, dans des fichiers que toi seul peux lire.")
                     .foregroundStyle(.secondary)
             }
             Section("Suivi automatique") {
@@ -220,6 +226,108 @@ struct TrackerSettings: View {
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $picking) { SiteCatalogSheet() }
+    }
+}
+
+/// Choisir un site public dans la liste de Prowlarr : recherche, puis « Ajouter », qui branche et essaie la source.
+struct SiteCatalogSheet: View {
+    @ObservedObject private var model = TrackerModel.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var showAll = false
+    /// Résultat de l'essai, par définition ajoutée ici.
+    @State private var results: [String: String] = [:]
+    @State private var adding: Set<String> = []
+
+    var body: some View {
+        let list = SiteCatalog.filter(model.catalog.filter { showAll || $0.isPublic }, query)
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Ajouter un site public").font(.title2.bold())
+                Text("Des sites sans compte ni clé, décrits par Prowlarr et lus directement par Strapontin. Ajoute-en plusieurs : ils sont interrogés ensemble.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    TextField("Rechercher (nom, langue, films, séries, animés…)", text: $query).textFieldStyle(.roundedBorder)
+                    Toggle("Afficher aussi les sites à compte", isOn: $showAll).toggleStyle(.checkbox).fixedSize()
+                }
+            }
+            .padding(20)
+            Divider()
+            Group {
+                if model.catalog.isEmpty {
+                    VStack(spacing: 12) {
+                        if let e = model.catalogError {
+                            Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                            Button("Réessayer") { Task { await model.loadCatalog(force: true) } }
+                        } else {
+                            ProgressView(value: model.catalogProgress ?? 0).frame(width: 240)
+                            Text("Chargement de la liste des sites…").foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if list.isEmpty {
+                    Text("Aucun site ne correspond.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(list) { e in row(e) }.listStyle(.inset)
+                }
+            }
+            .frame(minHeight: 380)
+            Divider()
+            HStack {
+                if model.catalogProgress != nil, !model.catalog.isEmpty {
+                    ProgressView().controlSize(.small)
+                    Text("Mise à jour de la liste…").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Terminé") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            .padding(14)
+        }
+        .frame(width: 640, height: 620)
+        .task { await model.loadCatalog() }
+    }
+
+    private func row(_ e: SiteCatalog.Entry) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(e.name).font(.headline)
+                    Text(Self.language(e.language)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+                    if !e.isPublic { Text("compte requis").font(.caption).foregroundStyle(.orange) }
+                }
+                if !e.description.isEmpty {
+                    Text(e.description).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                }
+                if let r = results[e.id] {
+                    Text(r).font(.caption).foregroundStyle(r.hasPrefix("✓") ? .green : .orange).lineLimit(2)
+                }
+            }
+            Spacer()
+            if adding.contains(e.id) {
+                ProgressView().controlSize(.small)
+            } else if model.hasSite(e.id) {
+                Label("Ajouté", systemImage: "checkmark").foregroundStyle(.secondary).labelStyle(.titleAndIcon)
+            } else {
+                Button("Ajouter") {
+                    adding.insert(e.id)
+                    Task {
+                        results[e.id] = await model.addSite(e)
+                        adding.remove(e.id)
+                    }
+                }
+                .disabled(!e.isPublic).help(e.isPublic ? "Ajouter et essayer ce site" : "Ce site demande un compte : pas encore géré")
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    /// « fr-FR » → « Français ».
+    static func language(_ code: String) -> String {
+        let base = code.split(separator: "-").first.map(String.init) ?? code
+        return Locale(identifier: "fr_FR").localizedString(forLanguageCode: base)?.capitalized ?? code
     }
 }
 
@@ -305,7 +413,7 @@ private struct IndexerSection: View {
                     .help("Retirer cette source et sa clé")
             }
         } header: {
-            Text((index == 0 ? "Source principale" : "Source de secours \(index)") + (ix.kind == .site ? " · site" : ""))
+            Text("Source \(index + 1)" + (ix.kind == .site ? " · site public" : " · API Torznab") + (index == 0 && count > 1 ? " · prioritaire" : ""))
         } footer: {
             if ix.fromBuild {
                 Text("Fournie par la configuration de build (.env). Modifie l'adresse ou la clé pour utiliser tes propres réglages.")

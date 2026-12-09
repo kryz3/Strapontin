@@ -83,6 +83,20 @@ enum Watch {
         for e in episodes { setWatched(TitleKey(.tv, tmdbId, EpisodeKey(season, e)), watched) }
     }
 
+    /// Les épisodes vus d'une série, toutes sources : une seule lecture pour toute la fiche (onglets de saison, compteurs).
+    static func watchedEpisodes(tmdbId: Int) -> Set<EpisodeKey> {
+        let mk = TitleKey(.tv, tmdbId).mediaKey
+        var out = Set<EpisodeKey>()
+        for f in LibraryStore.shared.files where f.mediaKey == mk && f.watched {
+            if let s = f.season, let e = f.episode { out.insert(EpisodeKey(s, e)) }
+        }
+        let prefix = "stream:" + mk + ":"
+        for (k, p) in IPTVStore.shared.progress where k.hasPrefix(prefix) && p.count >= 2 && p[1] > 0 && p[0] >= p[1] * 0.95 {
+            if let e = title(fromStreamKey: k)?.episode { out.insert(e) }
+        }
+        return out
+    }
+
     /// Tous ces épisodes sont-ils vus ?
     static func seasonWatched(tmdbId: Int, season: Int, episodes: [Int]) -> Bool {
         !episodes.isEmpty && episodes.allSatisfy { point(TitleKey(.tv, tmdbId, EpisodeKey(season, $0)))?.watched == true }

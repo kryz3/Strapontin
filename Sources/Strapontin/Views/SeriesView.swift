@@ -25,8 +25,12 @@ struct SeriesFicheView: View {
     /// Regardable en streaming : le téléchargement (et ses erreurs) passe au second plan.
     private var streamable: Bool { streams.ref != nil }
 
+    /// Incrémenté pour faire défiler la page jusqu'aux versions de la saison complète.
+    @State private var packsScroll = 0
+
     var body: some View {
         let item = store.item(id: series.key)
+        ScrollViewReader { pageProxy in
         ScrollView {
             if let m = series.media ?? item?.media {
                 let season = series.selected ?? 1
@@ -36,7 +40,7 @@ struct SeriesFicheView: View {
                     DownloadPanel(entryId: series.key, showFinished: false)
                     episodeList(m, item, snap)
                     if let item { otherFiles(item) }
-                    if tracker.configured { packs(m, snap) }
+                    if tracker.configured { packs(m, snap).id("packs") }
                     if let cast = m.cast, !cast.isEmpty { CastRow(cast: cast) }
                     SimilarShelf(kind: .tv, tmdbId: m.tmdbId)
                 }
@@ -47,6 +51,8 @@ struct SeriesFicheView: View {
             } else {
                 ProgressView().frame(maxWidth: .infinity).padding(.top, 200)
             }
+        }
+        .onChange(of: packsScroll) { _, _ in withAnimation { pageProxy.scrollTo("packs", anchor: .top) } }
         }
         .ignoresSafeArea(edges: .top)
         .background(Theme.background)
@@ -150,12 +156,12 @@ struct SeriesFicheView: View {
                     .background(.ultraThinMaterial, in: Capsule()).overlay(Capsule().stroke(.white.opacity(0.15)))
             }
             .buttonStyle(.plain)
-        } else if tracker.configured {
+        } else if tracker.configured, next == nil {
+            // rien à lire : télécharger la saison est l'action principale de la fiche ; sinon, elle est dans la barre de saison
             if series.loadingReleases.contains(snap.season), series.releases[snap.season] == nil {
                 ProgressView().controlSize(.small)
             }
-            // regardable en streaming : télécharger la saison passe au second plan
-            SeasonActions(series: series, snap: snap, prominent: next == nil)
+            SeasonActions(series: series, snap: snap, prominent: true)
         }
     }
 
@@ -196,40 +202,124 @@ struct SeriesFicheView: View {
 
     // MARK: épisodes
 
-    /// « Marquer la saison comme vue » : les épisodes déjà sortis de la saison.
-    @ViewBuilder private func seasonWatchButton(_ snap: SeriesModel.Snapshot) -> some View {
-        let aired = snap.numbers.filter { snap.statuses[$0] != .upcoming }
-        let seen = Watch.seasonWatched(tmdbId: series.tmdbId, season: snap.season, episodes: aired)
-        let name = snap.season == 0 ? "les épisodes spéciaux" : "la saison \(snap.season)"
-        Button(seen ? "Marquer \(name) comme non vue" : "Marquer \(name) comme vue") {
-            Watch.setSeasonWatched(tmdbId: series.tmdbId, season: snap.season, episodes: aired, !seen)
-        }
-        .disabled(aired.isEmpty)
+    /// Épisodes déjà diffusés d'une saison (ceux qu'on peut avoir vus).
+    private func aired(_ season: Int) -> [Int] {
+        let today = SeriesModel.today()
+        let infos = series.episodes[season] ?? [:]
+        let own = Set(series.files.filter { $0.season == season }.compactMap(\.episode))
+        return Set(infos.keys).union(own).filter { e in
+            own.contains(e) || (infos[e]?.airDate).map { !$0.isEmpty && $0 <= today } ?? false
+        }.sorted()
     }
 
+    private func seasonName(_ s: Int) -> String { s == 0 ? "les épisodes spéciaux" : "la saison \(s)" }
+
+    /// « Marquer la saison comme vue » : les épisodes déjà sortis de la saison.
+    @ViewBuilder private func seasonWatchButton(_ season: Int, _ watched: Set<EpisodeKey>) -> some View {
+        let list = aired(season)
+        let seen = !list.isEmpty && list.allSatisfy { watched.contains(EpisodeKey(season, $0)) }
+        Button(seen ? "Marquer \(seasonName(season)) comme non vue" : "Marquer \(seasonName(season)) comme vue") {
+            Watch.setSeasonWatched(tmdbId: series.tmdbId, season: season, episodes: list, !seen)
+        }
+        .disabled(list.isEmpty)
+    }
+
+    /// Un onglet de saison : son nom, et ce qu'on en a vu (trait sous le nom, coche quand elle est finie).
+    private func seasonTab(_ s: Int, selected: Bool, _ watched: Set<EpisodeKey>) -> some View {
+        let list = aired(s)
+        let seen = list.filter { watched.contains(EpisodeKey(s, $0)) }.count
+        let done = !list.isEmpty && seen == list.count
+        return Button { series.selected = s } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Text(s == 0 ? "Épisodes spéciaux" : "Saison \(s)").font(.system(size: 18, weight: .bold))
+                    if done { Image(systemName: "checkmark.circle.fill").font(.system(size: 13, weight: .semibold)) }
+                }
+                .foregroundStyle(selected ? Color.white : Color.white.opacity(0.4))
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.white.opacity(selected ? 0.16 : 0.08))
+                        Capsule().fill(Theme.accentText.opacity(selected ? 1 : 0.55))
+                            .frame(width: list.isEmpty ? 0 : g.size.width * Double(seen) / Double(list.count))
+                    }
+                }
+                .frame(height: 3)
+                .opacity(seen > 0 || selected ? 1 : 0)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(list.isEmpty ? "" : "\(seen) sur \(list.count) épisodes vus")
+    }
+
+    /// Sous les onglets : où on en est dans la saison, et tout ce qu'on peut faire d'elle.
+    @ViewBuilder
+    private func seasonBar(_ item: LibraryItem?, _ snap: SeriesModel.Snapshot, _ watched: Set<EpisodeKey>) -> some View {
+        let list = aired(snap.season)
+        let seen = list.filter { watched.contains(EpisodeKey(snap.season, $0)) }.count
+        let coming = snap.numbers.count - list.count
+        let done = !list.isEmpty && seen == list.count
+        // l'en-tête porte déjà « Télécharger la saison » quand c'est la seule chose à faire
+        let heroHasActions = item == nil && playableEpisodeKey == nil
+        HStack(spacing: 12) {
+            if !snap.numbers.isEmpty {
+                Text([ "\(snap.numbers.count) épisode\(snap.numbers.count > 1 ? "s" : "")",
+                       list.isEmpty ? nil : (done ? "tous vus" : "\(seen) vu\(seen > 1 ? "s" : "")"),
+                       coming > 0 ? "\(coming) à venir" : nil ].compactMap { $0 }.joined(separator: " · "))
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                    .fixedSize()
+                Button {
+                    Watch.setSeasonWatched(tmdbId: series.tmdbId, season: snap.season, episodes: list, !done)
+                } label: {
+                    SmallPill(title: done ? "Vue" : "Marquer comme vue", icon: done ? "checkmark.circle.fill" : "checkmark.circle", filled: false)
+                }
+                .buttonStyle(.plain).disabled(list.isEmpty)
+                .help(done ? "Saison vue : cliquer pour la marquer comme non vue" : "Marquer les \(list.count) épisodes diffusés comme vus")
+            }
+            if tracker.configured, !heroHasActions {
+                SeasonActions(series: series, snap: snap, prominent: false)
+                if series.loadingReleases.contains(snap.season), series.releases[snap.season] == nil {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Recherche des versions…").font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            Menu {
+                seasonWatchButton(snap.season, watched)
+                if tracker.configured {
+                    Divider()
+                    Button("Choisir la version de la saison complète…") {
+                        withAnimation { packsOpen = true }
+                        packsScroll += 1
+                    }
+                    Button("Relancer la recherche des versions") { series.show(season: snap.season) }
+                }
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 14, weight: .bold)).frame(width: 34, height: 34)
+                    .background(.white.opacity(0.13), in: Circle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .help("Autres actions sur \(seasonName(snap.season))")
+        }
+        .padding(.horizontal, Theme.margin)
+    }
+
+    private var playableEpisodeKey: TitleKey? { (series.media).flatMap(playableEpisode) }
+
     private func episodeList(_ m: Media, _ item: LibraryItem?, _ snap: SeriesModel.Snapshot) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let watched = Watch.watchedEpisodes(tmdbId: series.tmdbId)
+        return VStack(alignment: .leading, spacing: 16) {
             ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 22) {
+                HStack(alignment: .top, spacing: 26) {
                     ForEach(series.seasons, id: \.self) { s in
-                        Button { series.selected = s } label: {
-                            Text(s == 0 ? "Épisodes spéciaux" : "Saison \(s)")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(s == snap.season ? Color.white : Color.white.opacity(0.4))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .id(s)
-                        .contextMenu { seasonWatchButton(s == snap.season ? snap : series.snapshot(s)) }
+                        seasonTab(s, selected: s == snap.season, watched)
+                            .id(s)
+                            .contextMenu { seasonWatchButton(s, watched) }
                     }
-                    Menu {
-                        seasonWatchButton(snap)
-                    } label: {
-                        Image(systemName: "ellipsis.circle").font(.system(size: 17))
-                    }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                    .foregroundStyle(.white.opacity(0.6)).help("Saison \(snap.season)")
                 }
                 .padding(.horizontal, Theme.margin)
             }
@@ -241,11 +331,7 @@ struct SeriesFicheView: View {
             }
             }
 
-            // série possédée : « Lire » est le bouton principal, ceux de la saison vont ici
-            if item != nil, tracker.configured, snap.plan.offerPack || !snap.plan.missing.isEmpty {
-                HStack(spacing: 10) { SeasonActions(series: series, snap: snap, prominent: false) }
-                    .padding(.horizontal, Theme.margin)
-            }
+            seasonBar(item, snap, watched)
             // en streaming, l'échec de la recherche de téléchargements ne gêne pas : il est dit, discrètement, dans « Saison N complète »
             if !streamable, let e = series.releaseErrors[snap.season] {
                 HStack(spacing: 10) {
@@ -290,7 +376,7 @@ struct SeriesFicheView: View {
         VStack(alignment: .leading, spacing: 14) {
             let open = packsOpen ?? !streamable
             HStack(alignment: .firstTextBaseline, spacing: 16) {
-                let title = snap.season == 0 ? "Spéciaux au complet" : "Saison \(snap.season) complète"
+                let title = snap.season == 0 ? "Spéciaux au complet : versions" : "Saison \(snap.season) complète : versions"
                 if streamable || packsOpen != nil {
                     Button { withAnimation { packsOpen = !open } } label: {
                         Label(title, systemImage: open ? "chevron.down" : "chevron.right").font(.system(size: 21, weight: .bold))
@@ -426,13 +512,17 @@ struct EpisodeRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            VStack(alignment: .trailing, spacing: 8) {
-                trailing
-                if case .owned = status {} else if streamable {
+            // une seule action principale : lire si on peut, sinon télécharger ; le téléchargement d'un épisode qu'on peut
+            // déjà lire est un petit bouton rond à côté
+            HStack(spacing: 10) {
+                if playable {
+                    downloadControl
                     PlaySourceButton(key: titleKey, title: media.title, titles: [media.title, media.originalTitle ?? ""], year: media.year, compact: true)
+                } else {
+                    trailing
                 }
             }
-            .frame(width: 190, alignment: .trailing)
+            .frame(width: 250, alignment: .trailing)
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(hover ? 0.07 : 0)))
@@ -448,6 +538,43 @@ struct EpisodeRow: View {
             }
             let seen = watchPoint?.watched == true
             Button(seen ? "Marquer comme non vu" : "Marquer comme vu") { Watch.setWatched(titleKey, !seen) }
+            if case .available = status, series.recommended(episode, snap) != nil {
+                Divider()
+                Button("Télécharger cet épisode") { series.downloadEpisode(season: snap.season, episode: episode) }
+            }
+        }
+    }
+
+    /// Lisible maintenant : fichier ou streaming.
+    private var playable: Bool {
+        if case .owned = status { return true }
+        return streamable
+    }
+
+    /// À côté de « Lire » : télécharger aussi l'épisode, ou où en est son téléchargement.
+    @ViewBuilder private var downloadControl: some View {
+        switch status {
+        case let .downloading(hash, p, phase, inPack):
+            Button {
+                let d = DownloadsModel.shared
+                phase == .paused || phase == .error ? d.resume([hash]) : d.pause([hash])
+            } label: { ProgressRing(progress: p, phase: phase, size: 30) }
+                .buttonStyle(.plain)
+                .help((phase == .downloading ? "Téléchargement : \(Int(p * 100)) %" : phase.label) + (inPack ? " (avec la saison)" : "")
+                      + (phase == .paused || phase == .error ? " · cliquer pour reprendre" : " · cliquer pour mettre en pause"))
+        case .sending, .arriving:
+            ProgressView().controlSize(.small).help(status == .sending ? "Envoi au téléchargement…" : "Ajout à la bibliothèque…")
+        case let .available(n):
+            if series.recommended(episode, snap) != nil {
+                Button { series.downloadEpisode(season: snap.season, episode: episode) } label: {
+                    Image(systemName: "arrow.down").font(.system(size: 13, weight: .bold)).frame(width: 30, height: 30)
+                        .background(.white.opacity(hover ? 0.2 : 0.11), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Télécharger cet épisode (version recommandée parmi \(n)) ; clic sur la ligne pour choisir une autre version")
+            }
+        default:
+            EmptyView()
         }
     }
 
@@ -465,11 +592,19 @@ struct EpisodeRow: View {
         .frame(width: 224, height: 126)
         .overlay {
             if case let .downloading(_, p, phase, _) = status {
-                DownloadStrip(progress: p, phase: phase)
-            } else if let w = watchPoint, w.inProgress {
-                // la progression du titre, en fichier ou en streaming
-                DownloadStrip(progress: w.fraction, phase: .downloading)
+                ZStack {
+                    Color.black.opacity(0.45)
+                    VStack(spacing: 6) {
+                        ProgressRing(progress: p, phase: phase, size: 40)
+                        Text(phase == .downloading ? "\(Int(p * 100)) %" : phase.label)
+                            .font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(.white)
+                    }
+                }
             }
+        }
+        .overlay(alignment: .bottom) {
+            // ce qu'on a regardé : trait rouge au ras du bas, comme partout ailleurs
+            if let w = watchPoint, w.inProgress { WatchProgressBar(fraction: w.fraction) }
         }
         .overlay(alignment: .topTrailing) {
             if watchPoint?.watched == true {
@@ -561,6 +696,20 @@ struct EpisodeRow: View {
             if busy { ProgressView().controlSize(.small) }
             Text(s).font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
         }
+    }
+}
+
+/// Progression de lecture d'une vignette : trait rouge au ras du bas (le téléchargement, lui, est un anneau).
+struct WatchProgressBar: View {
+    let fraction: Double
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Rectangle().fill(.white.opacity(0.28))
+                Rectangle().fill(Theme.accentText).frame(width: g.size.width * min(1, max(0.03, fraction)))
+            }
+        }
+        .frame(height: 4)
     }
 }
 

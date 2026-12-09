@@ -165,6 +165,52 @@ final class TrackerModel: ObservableObject {
         return def
     }
 
+    /// Liste des sites publics (Prowlarr), chargée à l'ouverture du choix et gardée une semaine.
+    @Published private(set) var catalog: [SiteCatalog.Entry] = []
+    @Published private(set) var catalogProgress: Double?
+    @Published private(set) var catalogError: String?
+
+    private var catalogFile: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Strapontin/site-catalog.json")
+    }
+
+    func loadCatalog(force: Bool = false) async {
+        if catalog.isEmpty, let d = try? Data(contentsOf: catalogFile), let l = try? JSONDecoder().decode([SiteCatalog.Entry].self, from: d) {
+            catalog = SiteCatalog.sort(l, preferredLanguage: "fr")
+        }
+        let age = (try? catalogFile.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate).map { -$0.timeIntervalSinceNow } ?? .infinity
+        guard force || catalog.isEmpty || age > 7 * 86400, catalogProgress == nil else { return }
+        catalogProgress = 0
+        catalogError = nil
+        do {
+            let l = try await SiteCatalog.load(preferredLanguage: "fr") { p in
+                Task { @MainActor in if TrackerModel.shared.catalogProgress != nil { TrackerModel.shared.catalogProgress = p } }
+            }
+            catalog = l
+            try? FileManager.default.createDirectory(at: catalogFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder().encode(l).write(to: catalogFile)
+        } catch {
+            if catalog.isEmpty { catalogError = "Liste indisponible : \(error.localizedDescription)" }
+        }
+        catalogProgress = nil
+    }
+
+    /// Branche un site de la liste : nouvelle source, définition chargée, puis essai. Renvoie le résultat de l'essai.
+    func addSite(_ e: SiteCatalog.Entry) async -> String {
+        var ix = IndexerConfig(name: e.name, kind: .site)
+        ix.enabled = true
+        indexers.append(ix)
+        do { _ = try await loadDefinition(e.id, for: ix.id) } catch {
+            removeIndexer(ix.id)
+            return error.localizedDescription
+        }
+        ix = indexers.first { $0.id == ix.id } ?? ix
+        return await test(ix)
+    }
+
+    func hasSite(_ definitionId: String) -> Bool { indexers.contains { $0.definitionId == definitionId } }
+
     /// Retire une source et sa clé.
     func removeIndexer(_ id: String) {
         indexers.removeAll { $0.id == id }
