@@ -49,6 +49,8 @@ public sealed record TorznabItem
     public double? DownloadFactor { get; set; }
     public int? Leechers { get; set; }
     public int? Season { get; set; }
+    /// Source qui a donné ce résultat (plusieurs indexeurs) : c'est chez elle qu'on récupère le torrent.
+    public string? SourceId { get; set; }
 
     public bool IsFreeleech => DownloadFactor == 0;
 
@@ -89,7 +91,7 @@ public abstract record TorrentPayload
 /// Client Torznab générique (Jackett, Prowlarr ou un indexeur qui expose directement l'API).
 /// Adresse = l'URL complète de l'API (ex. https://indexeur.exemple/api), clé API personnelle (pas une passkey).
 /// Limite courante : 100 résultats par page.
-public sealed class TorznabClient
+public sealed class TorznabClient : IIndexerSource
 {
     /// Catégories Newznab standard.
     public static readonly List<int> DefaultMovieCategories = [2000];

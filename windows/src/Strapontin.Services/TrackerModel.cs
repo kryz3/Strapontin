@@ -7,8 +7,10 @@ public sealed class TrackerModel : Observable
 {
     public static TrackerModel Shared { get; } = new();
 
-    string apiKey, endpoint, movieCategories, tvCategories;
-    bool fromBuild, autoEnabled, searching;
+    List<IndexerConfig> indexers;
+    readonly Dictionary<string, string> keys = [];
+    string? sourceWarnings;
+    bool autoEnabled, searching;
     int checkMinutes;
     GrabPreferences prefs = new();
     List<Follow> follows = [];
@@ -17,7 +19,7 @@ public sealed class TrackerModel : Observable
     string? error;
     DateTime? lastCheck;
     readonly List<string> log = [];
-    TorznabClient? client;
+    IndexerPool? pool;
     bool incompleteChecked;
     CancellationTokenSource? loop;
     readonly string statePath = AppPaths.File("tracker.json");
@@ -25,25 +27,85 @@ public sealed class TrackerModel : Observable
     /// Clé API : un fichier à part dans le dossier de l'app.
     public static string KeyPath => AppPaths.File("indexer-key");
 
-    public string ApiKey
+    /// Fichier de clé d'une source ; celle reprise de l'indexeur unique garde « indexer-key ».
+    public static string KeyPathFor(string id) => id == IndexerConfig.PrimaryId ? KeyPath : AppPaths.File($"indexer-{id}-key");
+
+    /// Les sources, dans l'ordre de priorité : toutes sont interrogées, la première l'emporte sur un doublon,
+    /// les suivantes servent de secours quand elle est en panne ou n'a rien.
+    public IReadOnlyList<IndexerConfig> Indexers => indexers;
+
+    void SaveIndexers()
     {
-        get => apiKey;
-        set
-        {
-            if (!Set(ref apiKey, value)) return;
-            var k = value.Trim();
-            if (k.Length == 0) { try { File.Delete(KeyPath); } catch (IOException) { } } else SecretFile.Write(k, KeyPath);
-            client = null;
-            FromBuild = false;
-        }
+        Defaults.Set("indexers", indexers);
+        pool = null;
+        Raise(nameof(Indexers));
+        Raise(nameof(Configured));
     }
-    /// URL complète de l'API Torznab de l'indexeur (Jackett, Prowlarr ou l'indexeur lui-même).
-    public string Endpoint { get => endpoint; set { if (Set(ref endpoint, value)) { Defaults.Set("indexerURL", value); client = null; FromBuild = false; } } }
-    /// Indexeur venu de la configuration de compilation, tant qu'on n'a pas touché aux réglages.
-    public bool FromBuild { get => fromBuild; private set { if (Set(ref fromBuild, value)) Defaults.Set("indexerFromBuild", value); } }
-    /// Catégories Newznab, séparées par des virgules (vide = 2000 pour les films, 5000 pour les séries).
-    public string MovieCategories { get => movieCategories; set { if (Set(ref movieCategories, value)) { Defaults.Set("indexerMovieCategories", value); client = null; } } }
-    public string TvCategories { get => tvCategories; set { if (Set(ref tvCategories, value)) { Defaults.Set("indexerTVCategories", value); client = null; } } }
+
+    /// Modifie une source (réglages) puis l'enregistre.
+    public void Update(string id, Action<IndexerConfig> change, bool resetsBuild = false)
+    {
+        if (indexers.FirstOrDefault(x => x.Id == id) is not { } ix) return;
+        change(ix);
+        if (resetsBuild) ix.FromBuild = false;
+        Defaults.Set("indexers", indexers);
+        pool = null;
+        Raise(nameof(Configured));
+    }
+
+    public string Key(string id) => keys.GetValueOrDefault(id, "");
+
+    public void SetKey(string id, string value)
+    {
+        var k = value.Trim();
+        var path = KeyPathFor(id);
+        if (k.Length == 0) { try { File.Delete(path); } catch (IOException) { } keys.Remove(id); }
+        else { SecretFile.Write(k, path); keys[id] = k; }
+        Update(id, _ => { }, resetsBuild: true);
+    }
+
+    public void AddIndexer(IndexerKind kind)
+    {
+        indexers.Add(new IndexerConfig { Kind = kind, Name = (kind == IndexerKind.Site ? "Site " : "Source ") + (indexers.Count + 1) });
+        SaveIndexers();
+    }
+
+    /// Retire une source et sa clé.
+    public void RemoveIndexer(string id)
+    {
+        indexers.RemoveAll(x => x.Id == id);
+        try { File.Delete(KeyPathFor(id)); } catch (IOException) { }
+        keys.Remove(id);
+        SaveIndexers();
+    }
+
+    public void MoveIndexer(string id, int offset)
+    {
+        var i = indexers.FindIndex(x => x.Id == id);
+        var j = i + offset;
+        if (i < 0 || j < 0 || j >= indexers.Count) return;
+        (indexers[i], indexers[j]) = (indexers[j], indexers[i]);
+        SaveIndexers();
+    }
+
+    /// Télécharge la définition d'un site (nom Prowlarr ou adresse du fichier) et la garde avec la source.
+    public async Task<SiteDefinition> LoadDefinition(string id, string idOrUrl)
+    {
+        var (yaml, def) = await SiteDefinition.Fetch(idOrUrl);
+        await UiThread.Switch();
+        Update(id, ix =>
+        {
+            ix.DefinitionId = idOrUrl.Trim();
+            ix.Definition = yaml;
+            if (ix.Name.Length == 0 || ix.Name.StartsWith("Site ")) ix.Name = def.Name;
+        });
+        Raise(nameof(Indexers));
+        return def;
+    }
+
+    /// Sources en panne lors de la dernière recherche, à afficher sans masquer les résultats des autres.
+    public string? SourceWarnings { get => sourceWarnings; private set => Set(ref sourceWarnings, value); }
+
     public bool AutoEnabled { get => autoEnabled; set { if (Set(ref autoEnabled, value)) { Defaults.Set("trackerAuto", value); RestartLoop(); } } }
     public int CheckMinutes { get => checkMinutes; set { if (Set(ref checkMinutes, value)) { Defaults.Set("trackerMinutes", value); RestartLoop(); } } }
     public GrabPreferences Prefs { get => prefs; set { prefs = value; Raise(); SaveState(); } }
@@ -87,35 +149,76 @@ public sealed class TrackerModel : Observable
     TrackerModel()
     {
         AdoptBuiltInIndexer();
+        // versions à un seul indexeur : ses réglages deviennent la première source (les anciennes clés restent)
+        indexers = Defaults.Get<List<IndexerConfig>>("indexers")
+            ?? IndexerConfig.Migrate(Defaults.Get<string>("indexerURL"), Defaults.Get<string>("indexerMovieCategories"),
+                                     Defaults.Get<string>("indexerTVCategories"), Defaults.Get<bool?>("indexerFromBuild") ?? false,
+                                     SecretFile.Read(KeyPath) != null);
+        foreach (var ix in indexers) if (SecretFile.Read(KeyPathFor(ix.Id)) is { } k) keys[ix.Id] = k;
         // STRAPONTIN_INDEXER_KEY : essais dans une copie isolée de l'app, sans recopier la clé
-        apiKey = Environment.GetEnvironmentVariable("STRAPONTIN_INDEXER_KEY") is { Length: > 0 } ek ? ek : SecretFile.Read(KeyPath) ?? "";
-        endpoint = Defaults.Get<string>("indexerURL") ?? "";
-        fromBuild = Defaults.Get<bool?>("indexerFromBuild") ?? false;
-        movieCategories = Defaults.Get<string>("indexerMovieCategories") ?? "";
-        tvCategories = Defaults.Get<string>("indexerTVCategories") ?? "";
+        if (Environment.GetEnvironmentVariable("STRAPONTIN_INDEXER_KEY") is { Length: > 0 } ek && indexers.Count > 0) keys[indexers[0].Id] = ek;
         autoEnabled = Defaults.Get<bool?>("trackerAuto") ?? true;
         checkMinutes = Defaults.Get<int?>("trackerMinutes") ?? 15;
         LoadState();
     }
 
-    public bool Configured => (apiKey.Trim().Length > 0 && endpoint.Trim().Length > 0) || Essai.FakeTracker != null;
+    /// Une source prête : active, avec une adresse et une clé (un site : avec sa définition).
+    public bool IsReady(IndexerConfig ix) => ix.Enabled && (ix.Kind == IndexerKind.Site
+        ? SiteDefinitionOf(ix) != null
+        : ix.Endpoint.Trim().Length > 0 && Key(ix.Id).Trim().Length > 0);
 
-    public static List<int> Categories(string s) =>
-        s.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries).Select(x => int.TryParse(x, out var n) ? (int?)n : null).OfType<int>().ToList();
+    public bool Configured => indexers.Any(IsReady) || Essai.FakeTracker != null;
 
-    /// Client pour l'adresse et la clé données (bouton « Tester » des réglages compris).
-    public TorznabClient MakeClient(string? endpoint = null, string? apiKey = null)
+    public static SiteDefinition? SiteDefinitionOf(IndexerConfig ix)
     {
-        var mc = Categories(movieCategories);
-        var tc = Categories(tvCategories);
-        return new TorznabClient(endpoint ?? this.endpoint, apiKey ?? this.apiKey, mc.Count > 0 ? mc : null, tc.Count > 0 ? tc : null);
+        if (ix.Definition is not { } y) return null;
+        try { return new SiteDefinition(y); } catch (Exception) { return null; }
     }
 
-    TorznabClient Tracker()
+    public static List<int> Categories(string s) => IndexerConfig.Categories(s);
+
+    /// Client pour une source Torznab (bouton « Tester » des réglages compris).
+    public TorznabClient MakeClient(IndexerConfig ix)
+    {
+        var mc = Categories(ix.MovieCategories);
+        var tc = Categories(ix.TvCategories);
+        return new TorznabClient(ix.Endpoint, Key(ix.Id), mc.Count > 0 ? mc : null, tc.Count > 0 ? tc : null);
+    }
+
+    public IIndexerSource? MakeSource(IndexerConfig ix) => ix.Kind switch
+    {
+        IndexerKind.Site => SiteDefinitionOf(ix) is { } d
+            ? new SiteIndexer(d, ix.Endpoint, Categories(ix.MovieCategories), Categories(ix.TvCategories)) : null,
+        _ => MakeClient(ix),
+    };
+
+    /// « Tester » : une recherche des nouveautés (site) ou les capacités de l'API (Torznab).
+    public async Task<string> Test(IndexerConfig ix)
+    {
+        if (ix.Kind == IndexerKind.Torznab)
+        {
+            var caps = await MakeClient(ix).Caps();
+            return $"✓ Connecté ({caps.Categories.Count} catégories)";
+        }
+        if (MakeSource(ix) is not { } src) return "Charge d'abord la définition du site.";
+        var items = await src.Search("", null, 100);
+        return items.Count == 0 ? "Connecté, mais aucun résultat lu : la page a peut-être changé." : $"✓ {items.Count} résultats lus";
+    }
+
+    IndexerPool Tracker()
     {
         if (!Configured) throw TorznabException.NoKey();
         // copie d'essai : indexeur factice local (torrents publics), sans la clé
-        return client ??= Essai.FakeTracker is { } fake ? new TorznabClient(fake, "essai") : MakeClient();
+        return pool ??= Essai.FakeTracker is { } fake
+            ? new IndexerPool([new IndexerPool.Entry("essai", "Essai", new TorznabClient(fake, "essai"))])
+            : new IndexerPool([.. indexers.Where(IsReady).Select(ix => MakeSource(ix) is { } src ? new IndexerPool.Entry(ix.Id, ix.Name, src) : null)
+                                          .OfType<IndexerPool.Entry>()]);
+    }
+
+    async Task NoteFailures(IndexerPool p)
+    {
+        await UiThread.Switch();
+        SourceWarnings = p.Failures.Count == 0 ? null : string.Join("\n", p.Failures.Select(f => $"{f.Name} : {f.Message}"));
     }
 
     // MARK: recherche manuelle
@@ -123,9 +226,8 @@ public sealed class TrackerModel : Observable
     public void Search(string q, MediaKind? kind) => Run(async () =>
     {
         var t = Tracker();
-        var cats = kind == MediaKind.Movie ? t.MovieCategories : kind == MediaKind.Tv ? t.TvCategories : [.. t.MovieCategories, .. t.TvCategories];
-        var r = await t.Search(q, cats);
-        await UiThread.Switch();
+        var r = await t.Search(q, kind);
+        await NoteFailures(t);
         Results = r;
     });
 
@@ -136,7 +238,7 @@ public sealed class TrackerModel : Observable
         var r = media.Kind == MediaKind.Movie
             ? await t.SearchMovie(media.OriginalTitle ?? media.Title, media.Year, media.TmdbId, media.ImdbId)
             : await t.SearchTV(media.OriginalTitle ?? media.Title, [media.Title], season, null, media.ImdbId, media.TvdbId);
-        await UiThread.Switch();
+        await NoteFailures(t);
         Results = r;
     });
 
@@ -151,12 +253,12 @@ public sealed class TrackerModel : Observable
     public async Task<Dictionary<string, int>> Availability(string query, IReadOnlyList<TMDbSearchResult> found, CancellationToken ct = default)
     {
         if (!Configured || found.Count == 0) return [];
-        TorznabClient t;
+        IndexerPool t;
         try { t = Tracker(); } catch (Exception) { return []; }
         var q = query.Trim().ToLowerInvariant();
         if (!availabilityCache.TryGetValue(q, out var items))
         {
-            try { items = await t.Search(q, [.. t.MovieCategories, .. t.TvCategories]); } catch (Exception) { return []; }
+            try { items = await t.Search(q, null); } catch (Exception) { return []; }
             await UiThread.Switch();
             availabilityCache[q] = items;
         }
@@ -460,8 +562,9 @@ public sealed class TrackerModel : Observable
         try
         {
             var t = Tracker();
-            var items = await t.Search("", [.. t.MovieCategories, .. t.TvCategories], 100);
+            var items = await t.Search("", null, 100);
             await UiThread.Switch();
+            foreach (var f in t.Failures) Note($"✗ {f.Name} : {f.Message}");
             LastCheck = DateTime.Now;
             await Apply(items, follows.ToList());
         }

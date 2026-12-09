@@ -26,7 +26,7 @@ sealed class TrackerPage : Grid
     {
         Background = Theme.Brush(Theme.Background);
         Padding = new Thickness(Theme.Margin, 80, Theme.Margin, 20);
-        var body = new Reactive(Build, Reactive.On(model, nameof(TrackerModel.Follows), nameof(TrackerModel.Error)));
+        var body = new Reactive(Build, Reactive.On(model, nameof(TrackerModel.Follows), nameof(TrackerModel.Error), nameof(TrackerModel.SourceWarnings)));
         Children.Add(body);
         Loaded += (_, _) =>
         {
@@ -64,7 +64,10 @@ sealed class TrackerPage : Grid
         bar.SelectionChanged += (_, _) => { if (bar.SelectedItem?.Tag is Pane p) { pane = p; Show(); } };
         Show();
         var top = K.V(10, title, bar,
-            model.Error is { } e ? K.Label(e, Icons.Warning, 13, null, FicheUi.Orange) : null);
+            model.Error is { } e ? K.Label(e, Icons.Warning, 13, null, FicheUi.Orange)
+                // une source en panne : les résultats des autres restent affichés
+                : model.SourceWarnings is { } w ? K.Label("Source indisponible, résultats des autres sources seulement. " + w, Icons.Warning, 12, null, Theme.Secondary)
+                : null);
         var g = new Grid { RowSpacing = 10 };
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });

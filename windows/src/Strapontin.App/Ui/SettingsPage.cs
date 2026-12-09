@@ -371,24 +371,57 @@ static class S
     {
         var m = TrackerModel.Shared;
         return Page(
-            Section(null, (m.FromBuild ? "Fourni par la configuration de build (.env). Modifie un champ pour utiliser tes propres réglages.\n\n" : "")
-                + "L'adresse complète de l'API Torznab : celle de ton indexeur, ou celle que donne Jackett / Prowlarr pour lui. La clé API (pas une passkey) reste sur ce PC, dans un fichier que toi seul peux lire.",
-                Field("Adresse de l'API Torznab", () => m.Endpoint, v => m.Endpoint = v, "https://indexeur.exemple/api"),
-                Field("Clé API", () => m.ApiKey, v => m.ApiKey = v, secret: true),
-                Test("Tester", async () =>
-                {
-                    var caps = await m.MakeClient().Caps();
-                    return $"✓ Connecté ({caps.Categories.Count} catégories)";
-                })),
-            Section("Catégories", "Numéros de catégories Newznab, séparés par des virgules. Vide = catégories standard.",
-                Field("Films", () => m.MovieCategories, v => m.MovieCategories = v, "2000", width: 160),
-                Field("Séries", () => m.TvCategories, v => m.TvCategories = v, "5000", width: 160)),
+            Live(() => Page([.. m.Indexers.Select((ix, i) => IndexerSection(ix, i, m.Indexers.Count)),
+                Section(null, "Toutes les sources actives sont interrogées ensemble. En cas de doublon, la première de la liste l'emporte ; si l'une est en panne, les autres prennent le relais. Un site public se branche par le nom de sa définition Prowlarr, lu directement par Strapontin. Une API Torznab : ton indexeur, ou ce que donne Jackett / Prowlarr pour lui ; les clés API (pas des passkeys) restent sur ce PC, dans des fichiers que toi seul peux lire.",
+                    K.H(10, Action("Ajouter un site", () => m.AddIndexer(IndexerKind.Site)),
+                        Action("Ajouter une API Torznab", () => m.AddIndexer(IndexerKind.Torznab))))]),
+                m, nameof(TrackerModel.Indexers)),
             Section("Suivi automatique", null,
                 Toggle("Télécharger tout seul les films et séries suivis", () => m.AutoEnabled, v => m.AutoEnabled = v),
                 Number("Vérifier toutes les (minutes)", () => m.CheckMinutes, v => m.CheckMinutes = v, 5, 240, 5)),
             Section("Versions préférées", null,
                 Row("Langue et qualité", K.Link("Réglages › Préférences", () => Nav.Shared.Open("settings:preferences"), 13)),
                 Number("Seeders minimum", () => m.Prefs.MinSeeders, v => m.Prefs = m.Prefs with { MinSeeders = v }, 0, 50)));
+    }
+
+    /// Une source dans les réglages : adresse, clé (ou définition du site), catégories, ordre.
+    static FrameworkElement IndexerSection(IndexerConfig ix, int index, int count)
+    {
+        var m = TrackerModel.Shared;
+        var header = (index == 0 ? "Source principale" : $"Source de secours {index}") + (ix.Kind == IndexerKind.Site ? " · site" : "");
+        var def = TrackerModel.SiteDefinitionOf(ix);
+        var definitionName = ix.DefinitionId ?? "";
+        UIElement?[] specific = ix.Kind == IndexerKind.Site
+            ? [
+                Field("Définition Prowlarr", () => definitionName, v => definitionName = v, "nom-du-site"),
+                Test(def == null ? "Charger la définition" : "Mettre à jour la définition", async () =>
+                {
+                    var d = await m.LoadDefinition(ix.Id, definitionName);
+                    return $"✓ Définition « {d.Name} » chargée";
+                }),
+                def == null ? null : K.Text($"{def.Name} : {(def.RequiresLogin ? "demande un compte, non géré" : "site public")}", 12, null, Theme.Secondary),
+                Field("Adresse du site", () => ix.Endpoint, v => m.Update(ix.Id, x => x.Endpoint = v), def?.Links.FirstOrDefault() ?? "https://site.exemple/"),
+            ]
+            : [
+                Field("Adresse de l'API Torznab", () => ix.Endpoint, v => m.Update(ix.Id, x => x.Endpoint = v, resetsBuild: true), "https://indexeur.exemple/api"),
+                Field("Clé API", () => m.Key(ix.Id), v => m.SetKey(ix.Id, v), secret: true),
+            ];
+        var footer = ix.Kind == IndexerKind.Site
+            ? "Le nom du fichier de définition chez Prowlarr (sans .yml), ou l'adresse d'un fichier de définition. Adresse vide = celle de la définition ; ces sites changent souvent de domaine, mets ici le nouveau."
+            : ix.FromBuild ? "Fournie par la configuration de build (.env). Modifie l'adresse ou la clé pour utiliser tes propres réglages." : null;
+        var up = Action("↑", () => m.MoveIndexer(ix.Id, -1));
+        up.IsEnabled = index > 0;
+        var down = Action("↓", () => m.MoveIndexer(ix.Id, 1));
+        down.IsEnabled = index < count - 1;
+        return Section(header, footer, [
+            Field("Nom", () => ix.Name, v => m.Update(ix.Id, x => x.Name = v)),
+            Toggle("Active", () => ix.Enabled, v => m.Update(ix.Id, x => x.Enabled = v)),
+            .. specific,
+            Advanced(
+                Field("Catégories films", () => ix.MovieCategories, v => m.Update(ix.Id, x => x.MovieCategories = v), "2000", width: 160),
+                Field("Catégories séries", () => ix.TvCategories, v => m.Update(ix.Id, x => x.TvCategories = v), "5000", width: 160)),
+            Test("Tester", () => m.Test(ix), up, down, Action("Retirer", () => m.RemoveIndexer(ix.Id))),
+        ]);
     }
 
     // MARK: TV et streaming
