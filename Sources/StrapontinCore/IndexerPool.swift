@@ -120,6 +120,9 @@ public actor IndexerPool {
         return try await e.source.fetchTorrent(item)
     }
 
+    /// Ce que chaque source a répondu à la dernière recherche (« Site : 12 », « Site : échec (…) »), pour le journal.
+    public private(set) var report: [String] = []
+
     private func gather(_ op: @escaping @Sendable (any IndexerSource) async throws -> [TorznabItem]) async throws -> [TorznabItem] {
         guard !entries.isEmpty else { throw TorznabError.noKey }
         let outcomes = await withTaskGroup(of: (Int, Result<[TorznabItem], Error>).self) { group in
@@ -134,17 +137,21 @@ public actor IndexerPool {
         }
         var lists: [[TorznabItem]] = []
         var failed: [(name: String, message: String)] = []
+        var lines: [String] = []
         var firstError: Error?
         for (e, r) in zip(entries, outcomes) {
             switch r {
             case .success(let items):
                 lists.append(items.map { var it = $0; it.sourceId = e.id; return it })
+                lines.append("\(e.name) : \(items.count)")
             case .failure(let err):
                 failed.append((e.name, err.localizedDescription))
+                lines.append("\(e.name) : échec (\(err.localizedDescription))")
                 firstError = firstError ?? err
             }
         }
         failures = failed
+        report = lines
         if lists.isEmpty, let firstError { throw firstError }
         return Self.merge(lists)
     }

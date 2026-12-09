@@ -370,8 +370,22 @@ final class TrackerModel: ObservableObject {
             return RankedRelease(item: it, info: info, score: ReleasePicker.score(it, info, prefs: seriesPrefs, style: style))
         }
         .sorted(by: RankedRelease.better)
+        let what = media.kind == .movie ? media.title : "\(media.title) S\(season ?? 0)" + (episode.map { "E\($0)" } ?? "")
+        Self.journal("\(what) : \(items.count) résultats, \(ranked.count) retenus · " + (await t.report).joined(separator: " · "))
         if media.kind == .movie { noteVersions(ranked.count, for: media.key) }
         return ranked
+    }
+
+    /// Journal des recherches (~/Library/Logs/Strapontin/recherches.log) : ce que chaque source a répondu, pour comprendre
+    /// une fiche vide. Gardé court (les 400 dernières lignes).
+    nonisolated static func journal(_ line: String) {
+        let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Logs/Strapontin")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("recherches.log")
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        var lines = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        lines.append("\(stamp) \(line)")
+        try? lines.suffix(400).joined(separator: "\n").appending("\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
     /// Hashs envoyés au moteur de téléchargement pendant cette session (pour afficher « Envoyé »).
