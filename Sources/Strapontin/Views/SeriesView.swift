@@ -196,6 +196,17 @@ struct SeriesFicheView: View {
 
     // MARK: épisodes
 
+    /// « Marquer la saison comme vue » : les épisodes déjà sortis de la saison.
+    @ViewBuilder private func seasonWatchButton(_ snap: SeriesModel.Snapshot) -> some View {
+        let aired = snap.numbers.filter { snap.statuses[$0] != .upcoming }
+        let seen = Watch.seasonWatched(tmdbId: series.tmdbId, season: snap.season, episodes: aired)
+        let name = snap.season == 0 ? "les épisodes spéciaux" : "la saison \(snap.season)"
+        Button(seen ? "Marquer \(name) comme non vue" : "Marquer \(name) comme vue") {
+            Watch.setSeasonWatched(tmdbId: series.tmdbId, season: snap.season, episodes: aired, !seen)
+        }
+        .disabled(aired.isEmpty)
+    }
+
     private func episodeList(_ m: Media, _ item: LibraryItem?, _ snap: SeriesModel.Snapshot) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             ScrollViewReader { proxy in
@@ -210,7 +221,15 @@ struct SeriesFicheView: View {
                         }
                         .buttonStyle(.plain)
                         .id(s)
+                        .contextMenu { seasonWatchButton(s == snap.season ? snap : series.snapshot(s)) }
                     }
+                    Menu {
+                        seasonWatchButton(snap)
+                    } label: {
+                        Image(systemName: "ellipsis.circle").font(.system(size: 17))
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .foregroundStyle(.white.opacity(0.6)).help("Saison \(snap.season)")
                 }
                 .padding(.horizontal, Theme.margin)
             }

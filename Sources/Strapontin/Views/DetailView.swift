@@ -194,7 +194,9 @@ struct LibraryItemButtons: View {
             Menu {
                 if item.resumeTarget != nil { Button("Lire depuis le début") { play(item, resume: false) } }
                 if let m = item.media { TitleChoiceMenu(key: m.key, kind: m.kind) }
-                Button(item.allWatched ? "Marquer comme non vu" : "Marquer comme vu") { store.setWatched(item.files.map(\.path), !item.allWatched) }
+                if item.kind != .tv {
+                    Button(item.allWatched ? "Marquer comme non vu" : "Marquer comme vu") { store.setWatched(item.files.map(\.path), !item.allWatched) }
+                }
                 if let m = item.media, tracker.configured {
                     Divider()
                     Button("Télécharger une autre version…") { versionsFor = m }

@@ -77,6 +77,17 @@ enum Watch {
         if !paths.isEmpty { LibraryStore.shared.setWatched(paths, watched, mirror: false) }
     }
 
+    /// Une saison entière (épisodes déjà sortis) vue ou pas vue : « vu » se marque par épisode ou par saison, jamais
+    /// pour toute une série.
+    static func setSeasonWatched(tmdbId: Int, season: Int, episodes: [Int], _ watched: Bool) {
+        for e in episodes { setWatched(TitleKey(.tv, tmdbId, EpisodeKey(season, e)), watched) }
+    }
+
+    /// Tous ces épisodes sont-ils vus ?
+    static func seasonWatched(tmdbId: Int, season: Int, episodes: [Int]) -> Bool {
+        !episodes.isEmpty && episodes.allSatisfy { point(TitleKey(.tv, tmdbId, EpisodeKey(season, $0)))?.watched == true }
+    }
+
     // MARK: lire avec la meilleure source
 
     /// Fichier si on l'a, sinon streaming ; nil : il faut le télécharger (la fiche le propose).

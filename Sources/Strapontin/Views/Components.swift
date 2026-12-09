@@ -411,8 +411,11 @@ struct ItemMenu: View {
         Button("Lire") { play(item, resume: false) }
         if item.inProgress { Button("Reprendre") { play(item, resume: true) } }
         Divider()
-        Button(item.allWatched ? "Marquer comme non vu" : "Marquer comme vu") {
-            store.setWatched(item.files.map(\.path), !item.allWatched)
+        // une série se marque par épisode ou par saison (sur sa fiche), pas en bloc
+        if item.kind != .tv {
+            Button(item.allWatched ? "Marquer comme non vu" : "Marquer comme vu") {
+                store.setWatched(item.files.map(\.path), !item.allWatched)
+            }
         }
         if let f = item.files.first {
             Button("Afficher dans le Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f.path)]) }
