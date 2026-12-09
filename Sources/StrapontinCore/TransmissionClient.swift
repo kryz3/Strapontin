@@ -111,6 +111,26 @@ public actor TransmissionClient: TorrentClient {
         _ = try await call("torrent-add", args)   // un doublon répond « torrent-duplicate » : rien à faire
     }
 
+    /// Les fichiers d'un torrent et les morceaux déjà reçus : pour lire l'en-tête d'une vidéo avant la fin.
+    public func content(_ hash: String) async throws -> TorrentContent? {
+        let fields = ["files", "pieces", "pieceSize", "pieceCount", "downloadDir", "sequential_download", "percentDone"]
+        let list = try await call("torrent-get", ["ids": [hash], "fields": fields])["torrents"] as? [[String: Any]] ?? []
+        guard let t = list.first else { return nil }
+        func i64(_ v: Any?) -> Int64 { (v as? NSNumber)?.int64Value ?? 0 }
+        let files = (t["files"] as? [[String: Any]] ?? []).map {
+            TorrentContent.File(name: $0["name"] as? String ?? "", length: i64($0["length"]), done: i64($0["bytesCompleted"]))
+        }
+        return TorrentContent(files: files, pieces: Data(base64Encoded: t["pieces"] as? String ?? "") ?? Data(),
+                              pieceSize: i64(t["pieceSize"]), downloadDir: t["downloadDir"] as? String ?? "",
+                              sequential: (t["sequential_download"] as? Bool) ?? false,
+                              progress: (t["percentDone"] as? NSNumber)?.doubleValue ?? 0)
+    }
+
+    /// Téléchargement dans l'ordre : le début des fichiers (et donc leurs pistes) arrive en premier.
+    public func setSequential(_ hash: String, _ on: Bool) async throws {
+        _ = try await call("torrent-set", ["ids": [hash], "sequential_download": on])
+    }
+
     public func pause(_ hashes: [String]) async throws { _ = try await call("torrent-stop", ["ids": hashes]) }
     public func resume(_ hashes: [String]) async throws { _ = try await call("torrent-start", ["ids": hashes]) }
 

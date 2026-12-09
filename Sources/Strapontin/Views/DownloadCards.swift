@@ -252,6 +252,7 @@ struct DownloadPanel: View {
     /// Fiche d'un épisode : seulement ses torrents.
     var only: Set<String>? = nil
     @ObservedObject private var downloads = DownloadsModel.shared
+    @ObservedObject private var content = ContentCheck.shared
     @State private var cancel: Torrent?
 
     var body: some View {
@@ -282,6 +283,7 @@ struct DownloadPanel: View {
                 ProgressView(value: t.progress).tint(t.phase.tint).controlSize(.small)
                 Text(line(t)).font(.system(size: 11)).monospacedDigit()
                     .foregroundStyle(t.phase == .error ? Color.red : .secondary)
+                contentLine(t)
             }
             Spacer(minLength: 16)
             if !t.isDone {
@@ -297,6 +299,25 @@ struct DownloadPanel: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.04)))
         .cancelDownloadDialog(entry: singleEntry(e, t), isPresented: Binding(get: { cancel?.hash == t.hash }, set: { if !$0 { cancel = nil } }),
                               hashes: [t.hash])
+    }
+
+    /// Ce que contient vraiment le fichier, lu dans son en-tête ; alerte si la langue voulue n'y est pas.
+    @ViewBuilder private func contentLine(_ t: Torrent) -> some View {
+        if let m = content.tracks[t.hash.lowercased()] {
+            let lacks = content.lacksWantedLanguage(t.hash)
+            HStack(spacing: 6) {
+                Image(systemName: lacks ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(lacks ? Color.orange : .green)
+                Text(m.summary).foregroundStyle(lacks ? Color.orange : .primary)
+                if lacks, !t.isDone {
+                    Button("Annuler et choisir une autre version") { cancel = t }.buttonStyle(.link)
+                }
+            }
+            .font(.system(size: 12, weight: .medium))
+            .help((m.file.map { "Lu dans « \($0) »" } ?? "") + (lacks ? "\nNi son ni sous-titres complets en \(MediaTracks.languageName(ContentCheck.wantedLanguage)) dans ce fichier." : ""))
+        } else if !t.isDone, TorrentEngine.shared.backend == .builtin {
+            Text("Son et sous-titres : lecture du début du fichier…").font(.system(size: 11)).foregroundStyle(.secondary)
+        }
     }
 
     private func badge(_ x: EpisodeTransfer) -> String {

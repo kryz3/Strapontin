@@ -428,7 +428,8 @@ struct SeriesFicheView: View {
             VStack(spacing: 2) {
                 ForEach(Array(snap.packs.prefix(showAllPacks ? snap.packs.count : 4).enumerated()), id: \.element.id) { i, r in
                     ReleaseRow(release: r, recommended: i == 0 && r.score != nil, sent: tracker.isSent(r),
-                               blocked: snap.busy ? "Cette saison est déjà en téléchargement." : nil) {
+                               blocked: snap.busy ? "Cette saison est déjà en téléchargement." : nil,
+                               firstOther: RankedRelease.isFirstOther(snap.packs, i)) {
                         tracker.grab(r, media: m)
                     }
                 }

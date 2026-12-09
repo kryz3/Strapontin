@@ -678,6 +678,11 @@ final class TrackerModel: ObservableObject {
 }
 
 struct RankedRelease: Identifiable {
+    /// La liste est triée : celles qui passent les préférences d'abord. Vrai pour la première des autres.
+    static func isFirstOther(_ list: [RankedRelease], _ i: Int) -> Bool {
+        i < list.count && list[i].score == nil && (i == 0 || list[i - 1].score != nil)
+    }
+
     var id: String { item.id }
     var item: TorznabItem
     var info: ReleaseInfo

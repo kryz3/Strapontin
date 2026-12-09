@@ -238,7 +238,8 @@ struct EpisodeView: View {
             VStack(spacing: 2) {
                 ForEach(Array(list.prefix(showAll ? list.count : 8).enumerated()), id: \.element.id) { i, r in
                     ReleaseRow(release: r, recommended: i == 0 && r.score != nil, sent: tracker.isSent(r),
-                               blocked: series.overlapsBusy(r, snap) ? "Un épisode de cette version est déjà en téléchargement." : nil) {
+                               blocked: series.overlapsBusy(r, snap) ? "Un épisode de cette version est déjà en téléchargement." : nil,
+                               firstOther: RankedRelease.isFirstOther(list, i)) {
                         if let m = series.media { tracker.grab(r, media: m) }
                     }
                 }

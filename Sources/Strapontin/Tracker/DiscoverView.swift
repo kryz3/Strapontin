@@ -768,7 +768,8 @@ struct PreviewDetailView: View {
             if versionsOpen {
             VStack(spacing: 2) {
                 ForEach(Array(versions.prefix(showAllVersions ? versions.count : 3).enumerated()), id: \.element.id) { i, r in
-                    ReleaseRow(release: r, recommended: i == 0 && r.score != nil, sent: tracker.isSent(r)) {
+                    ReleaseRow(release: r, recommended: i == 0 && r.score != nil, sent: tracker.isSent(r),
+                               firstOther: RankedRelease.isFirstOther(versions, i)) {
                         tracker.grab(r, media: m)
                     }
                 }
@@ -800,10 +801,22 @@ struct ReleaseRow: View {
     let sent: Bool
     /// Raison de ne pas la proposer (épisode déjà en route…).
     var blocked: String? = nil
+    /// Première des versions qui ne passent pas tes préférences : un titre les sépare des autres.
+    var firstOther = false
     let download: () -> Void
     @State private var hover = false
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if firstOther {
+                Text("NE CORRESPONDENT PAS À TES PRÉFÉRENCES (LANGUE INCONNUE OU AUTRE, QUALITÉ)")
+                    .font(.system(size: 10, weight: .heavy)).foregroundStyle(.secondary).padding(.top, 10).padding(.leading, 4)
+            }
+            button
+        }
+    }
+
+    private var button: some View {
         Button(action: download) {
             HStack(spacing: 14) {
                 Image(systemName: sent ? "checkmark.circle.fill" : "arrow.down.circle.fill")
@@ -852,10 +865,9 @@ struct ReleaseRow: View {
         case .vostfr?: p.append("VO sous-titrée")
         case .vo?: p.append("VO")
         case nil:
-            // le nom ne dit rien de la langue : on le dit plutôt que de laisser croire qu'on a oublié
+            // le nom ne dit rien de la langue : on le dit, sans deviner (les vraies pistes sont lues au téléchargement)
             let n = release.item.releaseName.lowercased()
-            // souvent une VO sans sous-titres : le lecteur ira les chercher en ligne
-            p.append(n.range(of: #"\benglish\b|\beng\b|\bvo\b"#, options: .regularExpression) != nil ? "VO (anglais)" : "Langue non indiquée (souvent VO)")
+            p.append(n.range(of: #"\benglish\b|\beng\b|\bvo\b"#, options: .regularExpression) != nil ? "VO (anglais)" : "Langue inconnue")
         }
         let q = release.item.releaseName.lowercased()
         if q.range(of: #"\bdv\b|dolby.?vision|\bdovi\b"#, options: .regularExpression) != nil { p.append("Dolby Vision") }
@@ -947,7 +959,8 @@ struct TrackerResultsSheet: View {
             ScrollView {
                 VStack(spacing: 2) {
                     ForEach(Array(versions.enumerated()), id: \.element.id) { i, r in
-                        ReleaseRow(release: r, recommended: i == 0 && r.score != nil, sent: tracker.isSent(r)) {
+                        ReleaseRow(release: r, recommended: i == 0 && r.score != nil, sent: tracker.isSent(r),
+                                   firstOther: RankedRelease.isFirstOther(versions, i)) {
                             tracker.grab(r, media: media)
                         }
                     }

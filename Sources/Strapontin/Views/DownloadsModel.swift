@@ -145,6 +145,7 @@ final class DownloadsModel: ObservableObject {
                 lastProgress[t.hash] = t.isDone ? 1 : t.progress
             }
             torrents = list
+            Task { await ContentCheck.shared.update(torrents: list, client: c) }
             if !listedOnce {
                 listedOnce = true
                 var b = book
