@@ -217,3 +217,137 @@ final class StubSite: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
 }
+
+/// Noms des sites publics français, modèles de définition plus riches (parenthèses, constantes, plusieurs pages).
+final class SiteIndexerMoreTests: XCTestCase {
+    func testFrenchSeasonNames() {
+        var i = ReleaseInfo.parse("How I Met Your Mother - Saison 3 FRENCH HDTV")
+        XCTAssertEqual(i.title, "How I Met Your Mother")
+        XCTAssertEqual(i.season, 3)
+        XCTAssertNil(i.episode)
+        XCTAssertTrue(i.isSeasonPack)
+        XCTAssertEqual(i.language, .french)
+        i = ReleaseInfo.parse("Serie Exemple Saison 2 Episode 4 VOSTFR")
+        XCTAssertEqual(i.title, "Serie Exemple")
+        XCTAssertEqual(i.season, 2)
+        XCTAssertEqual(i.episode, 4)
+        XCTAssertFalse(i.isSeasonPack)
+        // les noms habituels ne changent pas
+        XCTAssertEqual(ReleaseInfo.parse("How.I.Met.Your.Mother.S03.MULTi.1080p.WEB.x264-GRP").season, 3)
+        XCTAssertNil(ReleaseInfo.parse("Seasons.Of.Love.2020.1080p.WEB-X").season)
+    }
+
+    func testFrenchSeasonPackMatchesTheShow() {
+        var m = Media(tmdbId: 1100, kind: .tv, title: "How I Met Your Mother"); m.year = 2005
+        let f = Follow(media: m)
+        let it = TorznabItem(title: "How I Met Your Mother - Saison 3 FRENCH HDTV", guid: "x", size: 1, categories: [5000])
+        XCTAssertTrue(AutoGrab.matches(it, f))
+    }
+
+    func testTemplateExpressions() {
+        let v = ["Keywords": "dune", "Config.disablesort": "false", "Config.sort": "time", "Result.a": "", "Result.b": "B"]
+        let t = "{{ if and (.Keywords) (eq .Config.disablesort .False) }}sort-{{ else }}{{ end }}search/{{ .Keywords }}/{{ .Config.sort }}/1/"
+        XCTAssertEqual(SiteTemplate.render(t, v), "sort-search/dune/time/1/")
+        XCTAssertEqual(SiteTemplate.render("{{ or .Result.a .Result.b }}", v), "B")
+        XCTAssertEqual(SiteTemplate.render("{{ if not .Result.a }}vide{{ end }}", v), "vide")
+        XCTAssertEqual(SiteTemplate.render("tr{{ if .Config.uploader }}:x{{ else }}{{ end }}", v), "tr")
+    }
+
+    static let yaml = #"""
+    id: site-pages
+    name: Site pages
+    requestDelay: 0
+    links:
+      - https://pages.test/
+    settings:
+      - name: disablesort
+        type: checkbox
+        default: false
+      - name: link
+        type: select
+        default: "magnet:"
+    caps:
+      categorymappings:
+        - {id: 40, cat: Other}
+        - {id: 41, cat: TV}
+    download:
+      selectors:
+        - selector: ul li a[href*="{{ .Config.link }}"]
+          attribute: href
+    search:
+      paths:
+        - path: "{{ if and (.Keywords) (eq .Config.disablesort .False) }}sort-{{ else }}{{ end }}search/{{ .Keywords }}/1/"
+        - path: "{{ if and (.Keywords) (eq .Config.disablesort .False) }}sort-{{ else }}{{ end }}search/{{ .Keywords }}/2/"
+      rows:
+        selector: "tr:has(a[href^=\"/torrent/\"]){{ if .Config.uploader }}:x{{ else }}{{ end }}"
+      fields:
+        title_default:
+          selector: td.name a[href^="/torrent/"]
+        title_optional:
+          optional: true
+          selector: td.name a[href^="/torrent/"]:contains(...)
+          attribute: href
+          filters:
+            - name: split
+              args: ["/", 3]
+        title:
+          text: "{{ if .Result.title_optional }}{{ .Result.title_optional }}{{ else }}{{ .Result.title_default }}{{ end }}"
+        category_optional:
+          optional: true
+          selector: td.name a[href^="/sub/"]
+          attribute: href
+          filters:
+            - name: split
+              args: ["/", 2]
+        category:
+          text: "{{ if .Result.category_optional }}{{ .Result.category_optional }}{{ else }}40{{ end }}"
+        details:
+          selector: td.name a[href^="/torrent/"]
+          attribute: href
+        download:
+          selector: td.name a[href^="/torrent/"]
+          attribute: href
+        seeders:
+          selector: td.seeds
+    """#
+
+    static func page(_ n: Int) -> String {
+        n == 1 ? """
+        <table><tbody>
+        <tr><td class="name"><a href="/sub/41/0/">tv</a><a href="/torrent/1/Serie.Exemple.S01.1080p.WEB-X/">Serie Exemple S01...</a></td><td class="seeds">50</td></tr>
+        <tr><td class="name"><a href="/torrent/2/Autre/">Autre chose</a></td><td class="seeds">3</td></tr>
+        </tbody></table>
+        """ : n == 2 ? """
+        <table><tbody>
+        <tr><td class="name"><a href="/sub/41/0/">tv</a><a href="/torrent/3/x/">Serie Exemple S02 1080p WEB-X</a></td><td class="seeds">9</td></tr>
+        </tbody></table>
+        """ : #"<ul><li><a href="https://cache.test/x.torrent">Torrent</a></li><li><a href="magnet:?xt=urn:btih:abc">Magnet</a></li></ul>"#
+    }
+
+    func testMultiplePagesAndTemplatedSelectors() async throws {
+        StubPages.paths = []
+        let s = SiteIndexer(definition: try SiteDefinition(yaml: Self.yaml), address: "", protocolClasses: [StubPages.self])
+        let items = try await s.search("serie", categories: [], limit: 100, offset: 0)
+        XCTAssertEqual(StubPages.paths, ["/sort-search/serie/1/", "/sort-search/serie/2/"])
+        XCTAssertEqual(items.map(\.title), ["Serie.Exemple.S01.1080p.WEB-X", "Autre chose", "Serie Exemple S02 1080p WEB-X"])
+        XCTAssertEqual(items.map(\.categories), [[5000], [8000], [5000]])
+        guard case .magnet(let m) = try await s.fetchTorrent(items[0]) else { return XCTFail() }
+        XCTAssertEqual(m, "magnet:?xt=urn:btih:abc")
+    }
+}
+
+final class StubPages: URLProtocol {
+    nonisolated(unsafe) static var paths: [String] = []
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "pages.test" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let path = request.url!.path(percentEncoded: true)
+        Self.paths.append(path)
+        let n = path.hasPrefix("/torrent/") ? 3 : path.hasSuffix("/2/") ? 2 : 1
+        let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"])!
+        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(SiteIndexerMoreTests.page(n).utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}

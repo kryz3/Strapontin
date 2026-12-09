@@ -157,9 +157,11 @@ final class TrackerModel: ObservableObject {
     func loadDefinition(_ idOrURL: String, for id: String) async throws -> SiteDefinition {
         let (yaml, def) = try await SiteDefinition.fetch(idOrURL)
         guard let i = indexers.firstIndex(where: { $0.id == id }) else { return def }
+        // nom par défaut, ou celui de la définition d'avant : il prend le nom du nouveau site
+        let old = siteDefinition(indexers[i])?.name
         indexers[i].definitionId = idOrURL.trimmingCharacters(in: .whitespacesAndNewlines)
         indexers[i].definition = yaml
-        if indexers[i].name.hasPrefix("Site ") || indexers[i].name.isEmpty { indexers[i].name = def.name }
+        if indexers[i].name.hasPrefix("Site ") || indexers[i].name.isEmpty || indexers[i].name == old { indexers[i].name = def.name }
         return def
     }
 

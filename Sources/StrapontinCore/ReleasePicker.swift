@@ -34,6 +34,15 @@ public struct ReleaseInfo: Hashable, Sendable {
             info = ReleaseInfo(title: t.title, year: t.year, season: s, episode: nil, isSeasonPack: true,
                                resolution: info.resolution, language: info.language, quality: info.quality)
         }
+        // noms à la française des sites publics : « Série - Saison 3 FRENCH », « Série Saison 2 Episode 4 »
+        if info.season == nil,
+           let m = FilenameParser.firstMatch(#"(?i)(?:^|[\s._\-\[(])(?:saison|season)[\s._]?(\d{1,2})(?:[\s._\-]+(?:episode|épisode|ep|e)[\s._]?(\d{1,3}))?(?![\d])"#, in: releaseName) {
+            let t = FilenameParser.parse(URL(fileURLWithPath: "/" + String(releaseName[..<m.range.lowerBound])
+                .trimmingCharacters(in: CharacterSet(charactersIn: " -._[(")) + ".mkv"))
+            let ep = m.groups.count > 1 ? Int(m.groups[1]) : nil
+            info = ReleaseInfo(title: t.title, year: t.year, season: Int(m.groups[0]), episode: ep, isSeasonPack: ep == nil,
+                               resolution: info.resolution, language: info.language, quality: info.quality)
+        }
         if info.season != nil, let e = info.episode { info.episodeEnd = episodeEnd(in: releaseName, first: e) }
         // « Shogun.S01.1980 » : l'année juste après la saison dit de quelle série il s'agit
         if info.season != nil, info.year == nil,

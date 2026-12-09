@@ -45,6 +45,10 @@ public struct SiteDefinition: Sendable, Equatable {
     /// Identifiant de catégorie du site → catégorie Newznab.
     public var categoryMap: [String: Int]
     public var searchPath: String
+    /// Toutes les pages de recherche (pages 2, 3… ou une page par catégorie selon les sites).
+    public var searchPaths: [String]
+    /// Pause demandée entre deux requêtes, en secondes.
+    public var requestDelay: Double
     public var searchMethod: String
     public var searchInputs: [(String, String)]
     public var keywordsFilters: [Filter]
@@ -110,6 +114,9 @@ public struct SiteDefinition: Sendable, Equatable {
         let paths = search["paths"] as? [[String: Any]]
         guard let p = paths?.first.flatMap({ str($0["path"]) }) ?? str(search["path"]) else { throw ParseError.missing("search.paths") }
         searchPath = p
+        searchPaths = paths?.compactMap { str($0["path"]) } ?? [p]
+        if searchPaths.isEmpty { searchPaths = [p] }
+        requestDelay = str(root["requestDelay"]).flatMap(Double.init) ?? 0
         searchMethod = (paths?.first.flatMap { str($0["method"]) } ?? "get").lowercased()
         let inputs = (paths?.first?["inputs"] as? [String: Any]) ?? (search["inputs"] as? [String: Any]) ?? [:]
         searchInputs = inputs.compactMap { k, v in str(v).map { (k, $0) } }.sorted { $0.0 < $1.0 }
@@ -200,6 +207,7 @@ public enum Newznab {
 public enum SiteTemplate {
     /// Valeurs disponibles : « Keywords », « Query.Keywords », « Config.x », « Result.x »…
     public static func render(_ template: String, _ values: [String: String]) -> String {
+        guard template.contains("{{") else { return template }
         var tokens: [(isTag: Bool, text: String)] = []
         var rest = Substring(template)
         while let open = rest.range(of: "{{") {
@@ -216,26 +224,51 @@ public enum SiteTemplate {
         return block(tokens, &i, values).text
     }
 
-    private static func value(_ expr: String, _ values: [String: String]) -> String {
-        let e = expr.trimmingCharacters(in: .whitespaces)
-        if e.hasPrefix("\""), e.hasSuffix("\""), e.count >= 2 { return String(e.dropFirst().dropLast()) }
-        guard e.hasPrefix(".") else { return "" }
-        let key = String(e.dropFirst())
-        return values[key] ?? (key == "Keywords" ? values["Query.Keywords"] : nil) ?? ""
+    /// Vrai au sens des modèles : ni vide, ni « false », ni « 0 » (les cases à cocher valent « true » / « false »).
+    static func truthy(_ v: String) -> Bool { !v.isEmpty && v != "false" && v != "0" }
+
+    /// Évalue une expression : « .Config.x », « "texte" », « (eq .A .B) », « and .A (not .B) », « or .A .B »…
+    public static func eval(_ expr: String, _ values: [String: String]) -> String {
+        let atoms = split(expr)
+        guard let head = atoms.first else { return "" }
+        let args = atoms.dropFirst().map { atom($0, values) }
+        switch head {
+        case "and": return args.first(where: { !truthy($0) }) ?? args.last ?? ""
+        case "or": return args.first(where: truthy) ?? args.last ?? ""
+        case "not": return truthy(args.first ?? "") ? "false" : "true"
+        case "eq": return args.count >= 2 && args.dropFirst().contains(args[0]) ? "true" : "false"
+        case "ne": return args.count >= 2 && args[0] != args[1] ? "true" : "false"
+        case "re_replace": return args.count == 3 ? SiteFilters.reReplace(args[0], args[1], args[2]) : ""
+        case "join", "print": return args.joined()
+        default: return atoms.count == 1 ? atom(head, values) : ""
+        }
     }
 
-    private static func truthy(_ cond: String, _ values: [String: String]) -> Bool {
-        let parts = cond.split(separator: " ").map(String.init)
-        switch parts.first {
-        case "and": return parts.dropFirst().allSatisfy { truthy($0, values) }
-        case "or": return parts.dropFirst().contains { truthy($0, values) }
-        case "not": return !truthy(parts.dropFirst().joined(separator: " "), values)
-        case "eq" where parts.count >= 3: return value(parts[1], values) == value(parts[2], values)
-        case "ne" where parts.count >= 3: return value(parts[1], values) != value(parts[2], values)
-        default:
-            let v = value(cond, values)
-            return !v.isEmpty && v != "false" && v != "0"
+    private static func atom(_ a: String, _ v: [String: String]) -> String {
+        if a.hasPrefix("("), a.hasSuffix(")") { return eval(String(a.dropFirst().dropLast()), v) }
+        if a.hasPrefix("\""), a.hasSuffix("\""), a.count >= 2 { return String(a.dropFirst().dropLast()) }
+        guard a.hasPrefix(".") else { return a }
+        let key = String(a.dropFirst())
+        switch key {
+        case "True": return "true"
+        case "False": return "false"
+        case "Keywords": return v["Keywords"] ?? v["Query.Keywords"] ?? ""
+        default: return v[key] ?? ""
         }
+    }
+
+    /// Découpe en mots, en gardant ensemble « "…" » et « (…) ».
+    private static func split(_ s: String) -> [String] {
+        var out: [String] = [], cur = "", depth = 0, quoted = false
+        for c in s {
+            if c == "\"" { quoted.toggle() }
+            if !quoted, c == "(" { depth += 1 }
+            if !quoted, c == ")" { depth -= 1 }
+            if c == " ", !quoted, depth == 0 { if !cur.isEmpty { out.append(cur) }; cur = ""; continue }
+            cur.append(c)
+        }
+        if !cur.isEmpty { out.append(cur) }
+        return out
     }
 
     /// Lit jusqu'à « else » / « end » ; renvoie le texte et le mot qui a arrêté la lecture.
@@ -247,12 +280,12 @@ public enum SiteTemplate {
             let tag = tok.text
             if tag == "end" || tag == "else" || tag.hasPrefix("else if ") { return (out, tag) }
             if tag.hasPrefix("if ") {
-                var taken = truthy(String(tag.dropFirst(3)), v)
+                var taken = truthy(eval(String(tag.dropFirst(3)), v))
                 var (body, stop) = block(t, &i, v)
                 var result = taken ? body : ""
                 while let s = stop, s != "end" {
                     if s.hasPrefix("else if ") {
-                        let c = !taken && truthy(String(s.dropFirst(8)), v)
+                        let c = !taken && truthy(eval(String(s.dropFirst(8)), v))
                         (body, stop) = block(t, &i, v)
                         if c { result = body; taken = true }
                     } else {
@@ -261,28 +294,13 @@ public enum SiteTemplate {
                     }
                 }
                 out += result
-            } else if tag.hasPrefix("range ") {
+            } else if tag.hasPrefix("range ") || tag.hasPrefix("with ") {
                 _ = block(t, &i, v)   // listes (catégories…) : pas gérées, la recherche se fait sans
-            } else if tag.hasPrefix("re_replace ") {
-                let a = args(String(tag.dropFirst(11)))
-                if a.count == 3 { out += SiteFilters.reReplace(value(a[0], v), a[1], a[2]) }
             } else {
-                out += value(tag, v)
+                out += eval(tag, v)
             }
         }
         return (out, nil)
-    }
-
-    /// Arguments d'une fonction : « .Query.Keywords "a b" "c" ».
-    private static func args(_ s: String) -> [String] {
-        var out: [String] = [], cur = "", quoted = false
-        for c in s {
-            if c == "\"" { quoted.toggle(); cur.append(c); continue }
-            if c == " ", !quoted { if !cur.isEmpty { out.append(cur) }; cur = ""; continue }
-            cur.append(c)
-        }
-        if !cur.isEmpty { out.append(cur) }
-        return out.map { $0.hasPrefix("\"") && $0.hasSuffix("\"") && $0.count >= 2 ? String($0.dropFirst().dropLast()) : $0 }
     }
 }
 

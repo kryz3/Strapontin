@@ -97,17 +97,33 @@ public actor SiteIndexer: IndexerSource {
         guard !definition.requiresLogin else { throw SiteIndexerError.needsLogin }
         guard definition.searchMethod == "get" else { throw SiteIndexerError.unsupportedMethod }
         let v = values(keywords: keywords)
-        let html = try await get(searchURL(v))
-        return try parse(html: html, values: v)
+        // plusieurs pages de recherche (page 2, ou une par catégorie) : les deux premières, sans doublon
+        var urls: [URL] = []
+        for p in definition.searchPaths {
+            let u = searchURL(v, path: p)
+            if !urls.contains(u) { urls.append(u) }
+            if urls.count == 2 { break }
+        }
+        var all: [TorznabItem] = [], ids = Set<String>()
+        for (n, url) in urls.enumerated() {
+            if n > 0, definition.requestDelay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(min(definition.requestDelay, 3) * 1_000_000_000))
+            }
+            let items: [TorznabItem]
+            do { items = try parse(html: try await get(url), values: v) } catch { if n == 0 { throw error } else { break } }
+            for it in items where ids.insert(it.id).inserted { all.append(it) }
+            if items.isEmpty { break }
+        }
+        return all
     }
 
-    func searchURL(_ v: [String: String]) -> URL {
+    func searchURL(_ v: [String: String], path template: String? = nil) -> URL {
         // les mots-clés vont dans le chemin : on les encode avant de rendre le modèle
         var pathValues = v
         for k in ["Keywords", "Query.Keywords"] {
             pathValues[k] = v[k]?.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#")))
         }
-        var path = SiteTemplate.render(definition.searchPath, pathValues)
+        var path = SiteTemplate.render(template ?? definition.searchPath, pathValues)
         if path.hasPrefix("/") { path.removeFirst() }
         var url = URL(string: path, relativeTo: base)?.absoluteURL ?? base
         let inputs = definition.searchInputs.map { URLQueryItem(name: $0.0, value: SiteTemplate.render($0.1, v)) }
@@ -142,7 +158,7 @@ public actor SiteIndexer: IndexerSource {
     func parse(html: String, values: [String: String]) throws -> [TorznabItem] {
         let doc = try SwiftSoup.parse(html, base.absoluteString)
         var out: [TorznabItem] = []
-        for row in try doc.select(definition.rowsSelector).array() {
+        for row in try doc.select(SiteTemplate.render(definition.rowsSelector, values)).array() {
             var v = values
             var ok = true
             for f in definition.fields {
@@ -160,14 +176,14 @@ public actor SiteIndexer: IndexerSource {
 
     func field(_ f: SiteDefinition.Field, in row: Element, values: [String: String]) throws -> String? {
         var raw: String?
-        if !f.cases.isEmpty, let sel = f.selector {
+        if !f.cases.isEmpty, let sel = f.selector.map({ SiteTemplate.render($0, values) }) {
             guard let el = try row.select(sel).first() else { return f.defaultValue }
             // la clé est un sélecteur : il vise l'élément lui-même ou l'un de ses enfants
             raw = f.cases.first { k, _ in
                 k == "*" || (try? el.select(k).first()) != nil
                     || ((try? row.select(k).array()) ?? []).contains { $0 === el }
             }?.1
-        } else if let sel = f.selector {
+        } else if let sel = f.selector.map({ SiteTemplate.render($0, values) }) {
             guard let el = try row.select(sel).first() else { return f.defaultValue }
             let copy = el.copy() as? Element ?? el
             if let rm = f.remove { try copy.select(rm).remove() }
@@ -218,8 +234,9 @@ public actor SiteIndexer: IndexerSource {
         if !definition.downloadSelectors.isEmpty {
             let html = try await get(url)
             let doc = try SwiftSoup.parse(html, url.absoluteString)
+            let v = values(keywords: "")
             for s in definition.downloadSelectors {
-                guard let el = try doc.select(s.selector).first() else { continue }
+                guard let el = try doc.select(SiteTemplate.render(s.selector, v)).first() else { continue }
                 let raw = SiteFilters.apply(s.filters, to: try s.attribute.map { try el.attr($0) } ?? el.text())
                 guard let found = URL(string: raw, relativeTo: url)?.absoluteString, !raw.isEmpty else { continue }
                 if found.hasPrefix("magnet:") || raw.hasPrefix("magnet:") { return .magnet(raw.hasPrefix("magnet:") ? raw : found) }
