@@ -394,6 +394,13 @@ struct PlayerControlsView: View {
                     }
                     .buttonStyle(GlassCircle(size: 38))
                     .help("Audio, sous-titres et source")
+                    .popover(isPresented: $showTracks, arrowEdge: .top) {
+                        TracksPanel(audio: model.audioTracks, subs: model.subTracks, versions: model.versions,
+                                    currentVersion: model.currentVersion, selectVersion: actions.selectVersion,
+                                    addSubtitles: actions.addSubtitleFile, online: model.onlineSubs,
+                                    searchOnline: actions.searchSubtitles, pickOnline: actions.pickOnlineSubtitle,
+                                    sync: model.subSync, loadedOnline: model.loadedOnlineSub, syncActions: actions) { t, type in actions.select(t, type: type) }
+                    }
                     Menu {
                         ForEach([0.75, 1, 1.25, 1.5, 2.0], id: \.self) { v in
                             Button((model.speed == v ? "✓ " : "") + SpeedText.label(v)) { actions.setSpeed(v) }
@@ -407,13 +414,6 @@ struct PlayerControlsView: View {
                     }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                     .help("Vitesse de lecture")
-                    .popover(isPresented: $showTracks, arrowEdge: .top) {
-                        TracksPanel(audio: model.audioTracks, subs: model.subTracks, versions: model.versions,
-                                    currentVersion: model.currentVersion, selectVersion: actions.selectVersion,
-                                    addSubtitles: actions.addSubtitleFile, online: model.onlineSubs,
-                                    searchOnline: actions.searchSubtitles, pickOnline: actions.pickOnlineSubtitle,
-                                    sync: model.subSync, loadedOnline: model.loadedOnlineSub, syncActions: actions) { t, type in actions.select(t, type: type) }
-                    }
                     VolumeControl(volume: model.volume, muted: model.muted, set: actions.setVolume, mute: actions.toggleMute)
                     Button(action: actions.toggleMini) {
                         Image(systemName: model.mini ? "pip.exit" : "pip.enter").font(.system(size: 14, weight: .bold))
