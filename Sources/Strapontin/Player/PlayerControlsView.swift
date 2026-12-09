@@ -30,6 +30,10 @@ protocol PlayerActions: AnyObject {
     /// Sous-titres en ligne (OpenSubtitles) : chercher, puis choisir.
     func searchSubtitles()
     func searchSubtitlesOnline()
+    /// Sous-titres en ligne dans cette langue (retenue pour ce titre).
+    func searchSubtitles(language: String)
+    /// La langue des sous-titres en ligne pour ce titre (« fr », « en »…).
+    var onlineSubtitleLanguage: String { get }
     func pickOnlineSubtitle(_ fileId: Int)
     /// Calage du sous-titre : décalage à la main, vitesse (écart d'images/s), resynchro sur les voix.
     func nudgeSubDelay(_ d: Double)
@@ -590,7 +594,38 @@ struct TracksPanel: View {
     }
 
     /// « Chercher en ligne » : les sous-titres du titre chez OpenSubtitles, langue préférée d'abord.
+    /// Les langues proposées : celles des Réglages d'abord, puis les plus courantes.
+    static let onlineLanguages: [(String, String)] = [
+        ("fr", "Français"), ("en", "Anglais"), ("es", "Espagnol"), ("de", "Allemand"), ("it", "Italien"),
+        ("pt", "Portugais"), ("pt-br", "Portugais (Brésil)"), ("nl", "Néerlandais"), ("ar", "Arabe"),
+        ("ru", "Russe"), ("ja", "Japonais"), ("ko", "Coréen"), ("zh-cn", "Chinois"),
+    ]
+    static func languageName(_ code: String) -> String {
+        onlineLanguages.first { $0.0 == code.lowercased() }?.1 ?? code.uppercased()
+    }
+
+    @ViewBuilder private func onlineLanguagePicker(_ a: PlayerActions) -> some View {
+        let current = a.onlineSubtitleLanguage
+        HStack(spacing: 6) {
+            Text("Langue").font(.system(size: 12)).foregroundStyle(.secondary)
+            Menu {
+                ForEach(Self.onlineLanguages, id: \.0) { code, name in
+                    Button { a.searchSubtitles(language: code) } label: {
+                        if code == current { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    }
+                }
+            } label: {
+                Text(Self.languageName(current)).font(.system(size: 12, weight: .semibold))
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            Spacer()
+        }
+        .padding(.horizontal, 10).padding(.top, 6)
+        .help("Change la langue des sous-titres cherchés en ligne pour ce titre (gardée pour les épisodes suivants).")
+    }
+
     @ViewBuilder private func onlineSection(_ search: @escaping () -> Void) -> some View {
+        if let a = syncActions, online != .searching { onlineLanguagePicker(a) }
         switch online {
         case .idle:
             Button("Sous-titres en ligne", action: search).buttonStyle(.link).font(.system(size: 12)).padding(.horizontal, 10).padding(.top, 4)
@@ -609,7 +644,7 @@ struct TracksPanel: View {
                     .padding(.horizontal, 10)
             }
         case .results(let list):
-            Text("EN LIGNE").font(.system(size: 10, weight: .heavy)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 8)
+            Text(list.count > 1 ? "EN LIGNE · LE MEILLEUR EST CHARGÉ, LES AUTRES AU CHOIX" : "EN LIGNE").font(.system(size: 10, weight: .heavy)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 8)
             ForEach(list) { r in
                 row(Self.onlineLabel(r), selected: r.id == loadedOnline) { pickOnline(r.id) }
                     .help(Self.onlineHelp(r))

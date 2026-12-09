@@ -302,7 +302,17 @@ extension PlayerController {
     /// Épisode (ou film) qui démarre : si des sous-titres en ligne avaient été choisis pour ce titre, et que la vidéo n'a
     /// pas de piste dans cette langue, on va chercher les mêmes tout seul (puis calage automatique).
     func restoreOnlineSubtitles(tracks: [Track]) {
-        guard let k = currentTitle?.mediaKey, let lang = OnlineSubtitlePref.get(k) else { return }
+        guard let k = currentTitle?.mediaKey else { return }
+        guard let lang = OnlineSubtitlePref.get(k) else {
+            // rien de choisi : une vidéo sans aucun sous-titre, dont le son n'est pas dans la langue voulue
+            // (VO anglaise sans sous-titres, courant) → on va chercher les sous-titres en ligne tout de suite
+            let want = wantedOnlineLanguage
+            let hasSubs = tracks.contains { $0.type == "sub" }
+            let audios = tracks.filter { $0.type == "audio" }
+            let audioOK = audios.contains { OnlineSubtitlePref.same(want, $0.traits.language) }
+            if !hasSubs, !audios.isEmpty, !audioOK { searchSubtitles(languages: [want], autoPick: true) }
+            return
+        }
         // la vidéo a sa propre piste dans cette langue : déjà calée, et rien à télécharger
         if let t = embeddedSubtitle(lang, in: tracks) {
             if !t.selected { player.set("sid", String(t.id)); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refreshTracks() } }

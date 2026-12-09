@@ -854,7 +854,8 @@ struct ReleaseRow: View {
         case nil:
             // le nom ne dit rien de la langue : on le dit plutôt que de laisser croire qu'on a oublié
             let n = release.item.releaseName.lowercased()
-            p.append(n.range(of: #"\benglish\b|\beng\b|\bvo\b"#, options: .regularExpression) != nil ? "VO (anglais)" : "Langue non indiquée")
+            // souvent une VO sans sous-titres : le lecteur ira les chercher en ligne
+            p.append(n.range(of: #"\benglish\b|\beng\b|\bvo\b"#, options: .regularExpression) != nil ? "VO (anglais)" : "Langue non indiquée (souvent VO)")
         }
         let q = release.item.releaseName.lowercased()
         if q.range(of: #"\bdv\b|dolby.?vision|\bdovi\b"#, options: .regularExpression) != nil { p.append("Dolby Vision") }
