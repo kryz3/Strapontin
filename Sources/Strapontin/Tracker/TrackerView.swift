@@ -254,7 +254,7 @@ struct SiteCatalogSheet: View {
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     TextField("Rechercher (nom, langue, films, séries, animés…)", text: $query).textFieldStyle(.roundedBorder)
-                    Toggle("Afficher aussi les sites à compte", isOn: $showAll).toggleStyle(.checkbox).fixedSize()
+                    Toggle("Sites à compte", isOn: $showAll).toggleStyle(.checkbox).fixedSize()
                 }
             }
             .padding(20)
@@ -268,6 +268,7 @@ struct SiteCatalogSheet: View {
                         } else {
                             ProgressView(value: model.catalogProgress ?? 0).frame(width: 240)
                             Text("Chargement de la liste des sites…").foregroundStyle(.secondary)
+                            Text("Une fois par semaine, quelques secondes.").font(.caption).foregroundStyle(.tertiary)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -289,7 +290,7 @@ struct SiteCatalogSheet: View {
             }
             .padding(14)
         }
-        .frame(width: 640, height: 620)
+        .frame(width: 520, height: 600)
         .task { await model.loadCatalog() }
     }
 
@@ -402,6 +403,9 @@ private struct IndexerSection: View {
                     if index == 0 && count > 1 { Text("prioritaire").font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
                 }
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if let test, test != "…", !test.hasPrefix("✓") {
+                    Text(test).font(.caption).foregroundStyle(.orange).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .opacity(current.enabled ? 1 : 0.5)
             Spacer()

@@ -61,7 +61,7 @@ public enum SiteCatalog {
                     return header(id: id, yaml: String(decoding: d, as: UTF8.self))
                 }
             }
-            for _ in 0..<16 { next() }
+            for _ in 0..<32 { next() }
             while let e = try await group.next() {
                 done += 1
                 progress?(Double(done) / Double(max(1, files.count)))
