@@ -93,9 +93,8 @@ struct EpisodesPanel: View {
                 if !isCurrent { actions.playEpisode(file) } else { actions.toggleEpisodes() }
             } else if stream != nil {
                 if !isCurrent { actions.playStreamEpisode(EpisodeKey(shown, n)) } else { actions.toggleEpisodes() }
-            } else if case .available = status {
-                series.downloadEpisode(season: shown, episode: n)
             }
+            // un épisode seulement téléchargeable ne se lance pas d'un clic sur la ligne : bouton « Télécharger » explicite
         } label: {
             HStack(alignment: .top, spacing: 14) {
                 ZStack(alignment: .bottomLeading) {
@@ -164,12 +163,19 @@ struct EpisodesPanel: View {
                 }
             }
         }
-        .disabled(file == nil && stream == nil && !isActionable(status))
-    }
-
-    private func isActionable(_ s: EpisodeStatus) -> Bool {
-        if case .available = s { return true }
-        return false
+        .disabled(file == nil && stream == nil)
+        .overlay(alignment: .bottomTrailing) {
+            if file == nil, stream == nil, case .available = status {
+                Button { series.downloadEpisode(season: shown, episode: n) } label: {
+                    Label("Télécharger", systemImage: "arrow.down").font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(Capsule().fill(.white.opacity(0.14)))
+                }
+                .buttonStyle(.plain).foregroundStyle(Theme.accentText)
+                .help("Télécharger la meilleure version de cet épisode")
+                .padding(10)
+            }
+        }
     }
 
     @ViewBuilder private func stateLine(_ status: EpisodeStatus, file: MediaFile?) -> some View {
@@ -186,7 +192,7 @@ struct EpisodesPanel: View {
             case .arriving:
                 Label("Arrive dans la bibliothèque…", systemImage: "arrow.down.circle.fill").foregroundStyle(Theme.accentText)
             case .available(let n):
-                Label("Télécharger · \(n) version\(n > 1 ? "s" : "")", systemImage: "arrow.down").foregroundStyle(Theme.accentText)
+                Label("\(n) version\(n > 1 ? "s" : "") à télécharger", systemImage: "arrow.down.circle").foregroundStyle(.secondary)
             case .inSeasonPack:
                 Label("Seulement en saison complète", systemImage: "shippingbox").foregroundStyle(.secondary)
             case .upcoming:
