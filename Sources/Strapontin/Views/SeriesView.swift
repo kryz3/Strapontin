@@ -134,6 +134,8 @@ struct SeriesFicheView: View {
         let next = playableEpisode(m)
         if let k = next {
             PlaySourceButton(key: k, title: m.title, titles: [m.title, m.originalTitle ?? ""], year: m.year)
+        } else {
+            CatalogLoadingPill()
         }
         MyListButton(media: m)
         if let e = downloads.entry(for: series.key), !e.isDone {

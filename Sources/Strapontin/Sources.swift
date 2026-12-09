@@ -176,6 +176,28 @@ struct PlaySourceButton: View {
                 }
             }
             .task(id: key.id) { options = await Sources.all(key, titles: titles.isEmpty ? [title] : titles, year: year) }
+        } else if !compact {
+            // pas encore de source : le catalogue IPTV se charge peut-être encore (lancement), le bouton viendra
+            CatalogLoadingPill()
+        }
+    }
+}
+
+/// « Catalogue en chargement… » tant que l'index des films et séries IPTV n'est pas chargé :
+/// le bouton de lecture en streaming peut encore apparaître, on le dit plutôt que de laisser un trou.
+struct CatalogLoadingPill: View {
+    @ObservedObject private var store = IPTVStore.shared
+
+    var body: some View {
+        if store.configured, store.vodLookup.count == 0 {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.mini).tint(.white)
+                Text("Catalogue en chargement…").font(.system(size: 13, weight: .medium))
+            }
+            .foregroundStyle(.white.opacity(0.75))
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: Capsule())
+            .help("Le catalogue des films et séries en streaming se charge : le bouton de lecture apparaîtra s'il y a ce titre.")
         }
     }
 }

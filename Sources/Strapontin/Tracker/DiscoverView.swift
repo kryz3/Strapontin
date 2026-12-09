@@ -671,7 +671,13 @@ struct PreviewDetailView: View {
                 PlayPill(title: "Choisir une version", icon: "list.bullet") { versionsOpen = true; scrollToVersions = true }
                     .help("Aucune version ne correspond à tes préférences (langue, qualité, sources). Choisis-en une dans la liste.")
             } else if loadingVersions {
-                ProgressView().controlSize(.small)
+                // même place et même forme que le bouton à venir : rien ne saute quand la recherche finit
+                if hasStream {
+                    Button {} label: { ProgressView().controlSize(.small) }
+                        .buttonStyle(CircleButtonStyle()).disabled(true).help("Recherche des versions à télécharger…")
+                } else {
+                    DownloadPill(progress: nil, label: "Recherche…").help("Recherche des versions à télécharger…")
+                }
             }
             // façon Netflix : Lecture, Ma liste, et le reste dans ⋯
             MyListButton(media: m)
