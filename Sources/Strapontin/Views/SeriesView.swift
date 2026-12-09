@@ -265,7 +265,7 @@ struct SeriesFicheView: View {
         HStack(spacing: 12) {
             if !snap.numbers.isEmpty {
                 Text([ "\(snap.numbers.count) épisode\(snap.numbers.count > 1 ? "s" : "")",
-                       list.isEmpty ? nil : (done ? "tous vus" : "\(seen) vu\(seen > 1 ? "s" : "")"),
+                       seen == 0 ? nil : (done ? "tous vus" : "\(seen) vu\(seen > 1 ? "s" : "")"),
                        coming > 0 ? "\(coming) à venir" : nil ].compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
                     .fixedSize()
@@ -279,6 +279,23 @@ struct SeriesFicheView: View {
             }
             if tracker.configured, !heroHasActions {
                 SeasonActions(series: series, snap: snap, prominent: false)
+                // des saisons complètes, mais aucune ne suit les préférences : on les montre plutôt que rien
+                if !snap.plan.offerPack, !snap.busy, !snap.packs.isEmpty, snap.plan.missing.isEmpty {
+                    Button {
+                        withAnimation { packsOpen = true }
+                        packsScroll += 1
+                    } label: { SmallPill(title: "Télécharger la saison…", icon: "arrow.down", filled: false) }
+                    .buttonStyle(.plain)
+                    .help("\(snap.packs.count) versions trouvées, aucune ne suit tes préférences (langue, qualité, taille) : choisis-en une")
+                }
+                if let e = series.releaseErrors[snap.season] {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text("Versions introuvables").foregroundStyle(.secondary)
+                        Button("Réessayer") { series.show(season: snap.season) }.buttonStyle(.link)
+                    }
+                    .font(.system(size: 12)).help(e)
+                }
                 if series.loadingReleases.contains(snap.season), series.releases[snap.season] == nil {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
@@ -333,7 +350,7 @@ struct SeriesFicheView: View {
 
             seasonBar(item, snap, watched)
             // en streaming, l'échec de la recherche de téléchargements ne gêne pas : il est dit, discrètement, dans « Saison N complète »
-            if !streamable, let e = series.releaseErrors[snap.season] {
+            if !streamable, item == nil, playableEpisodeKey == nil, let e = series.releaseErrors[snap.season] {
                 HStack(spacing: 10) {
                     Label("Recherche des versions : \(e)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).lineLimit(2)
                     Button("Réessayer") { series.show(season: snap.season) }.buttonStyle(.link)

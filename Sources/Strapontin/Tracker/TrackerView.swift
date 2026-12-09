@@ -199,10 +199,13 @@ struct TrackerSettings: View {
 
     var body: some View {
         Form {
-            ForEach(Array(model.indexers.enumerated()), id: \.element.id) { i, ix in
-                IndexerSection(ix: ix, index: i, count: model.indexers.count)
-            }
             Section {
+                ForEach(Array(model.indexers.enumerated()), id: \.element.id) { i, ix in
+                    IndexerSection(ix: ix, index: i, count: model.indexers.count)
+                }
+                if model.indexers.isEmpty {
+                    Text("Aucune source : ajoute un site public pour chercher et télécharger.").foregroundStyle(.secondary)
+                }
                 HStack {
                     Button { picking = true } label: { Label("Ajouter un site public…", systemImage: "globe") }
                         .buttonStyle(.borderedProminent)
@@ -212,6 +215,8 @@ struct TrackerSettings: View {
                     } label: { Label("Autre source", systemImage: "plus") }
                     .fixedSize()
                 }
+            } header: {
+                Text("Sources")
             } footer: {
                 Text("Toutes les sources actives sont interrogées ensemble, et leurs résultats réunis. En cas de doublon, la plus haute dans la liste l'emporte ; si l'une est en panne, les autres répondent quand même. Les sites publics ne demandent ni compte ni clé. Les clés API d'un indexeur privé restent sur ce Mac, dans des fichiers que toi seul peux lire.")
                     .foregroundStyle(.secondary)
@@ -383,10 +388,65 @@ private struct IndexerSection: View {
                 })
     }
 
+    @State private var expanded = false
+
+    private var current: IndexerConfig { model.indexers.first { $0.id == ix.id } ?? ix }
+
+    /// La ligne repliée : interrupteur, nom, genre de source, état du dernier essai.
+    private var row: some View {
+        HStack(spacing: 10) {
+            Toggle("", isOn: binding(\.enabled, resetsBuild: false)).labelsHidden().toggleStyle(.switch).controlSize(.small)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(current.name.isEmpty ? "Sans nom" : current.name).fontWeight(.medium)
+                    if index == 0 && count > 1 { Text("prioritaire").font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
+                }
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .opacity(current.enabled ? 1 : 0.5)
+            Spacer()
+            if let test {
+                if test == "…" { ProgressView().controlSize(.small) } else {
+                    Image(systemName: test.hasPrefix("✓") ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(test.hasPrefix("✓") ? .green : .orange).help(test)
+                }
+            }
+            Menu {
+                Button("Tester") { runTest() }
+                Divider()
+                Button("Monter") { model.moveIndexer(ix.id, by: -1) }.disabled(index == 0)
+                Button("Descendre") { model.moveIndexer(ix.id, by: 1) }.disabled(index == count - 1)
+                Divider()
+                Button("Retirer cette source", role: .destructive) { model.removeIndexer(ix.id) }
+            } label: { Image(systemName: "ellipsis.circle") }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        }
+    }
+
+    private var subtitle: String {
+        let c = current
+        let kind = c.kind == .site ? "Site public" : "API Torznab"
+        let host = (c.kind == .site && c.endpoint.isEmpty ? model.siteDefinition(c)?.links.first : c.endpoint)
+            .flatMap { URL(string: $0)?.host() }
+        return [kind, host].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func runTest() {
+        let c = current
+        test = "…"
+        Task { test = await model.test(c) }
+    }
+
     var body: some View {
-        Section {
+        DisclosureGroup(isExpanded: $expanded) { details } label: { row }
+            .onAppear { if current.kind == .site ? model.siteDefinition(current) == nil : current.endpoint.isEmpty { expanded = true } }
+            // l'état de chaque source se voit d'un coup d'œil à l'ouverture des réglages
+            .task(id: ix.id) { if test == nil, current.enabled, model.isReady(current) { runTest() } }
+    }
+
+    @ViewBuilder private var details: some View {
+        Group {
             TextField("Nom", text: binding(\.name, resetsBuild: false))
-            Toggle("Active", isOn: binding(\.enabled, resetsBuild: false))
             if ix.kind == .site { siteFields } else {
                 TextField("Adresse de l'API Torznab", text: binding(\.endpoint), prompt: Text("https://indexeur.exemple/api"))
                 SecureField("Clé API", text: Binding(get: { model.key(for: ix.id) }, set: { model.setKey($0, for: ix.id) }))
@@ -398,26 +458,12 @@ private struct IndexerSection: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                Button("Tester") {
-                    let current = model.indexers.first { $0.id == ix.id } ?? ix
-                    test = "…"
-                    Task { test = await model.test(current) }
-                }
-                if let test { Text(test).foregroundStyle(.secondary).lineLimit(2) }
-                Spacer()
-                Button { model.moveIndexer(ix.id, by: -1) } label: { Image(systemName: "arrow.up") }
-                    .disabled(index == 0).help("Plus prioritaire")
-                Button { model.moveIndexer(ix.id, by: 1) } label: { Image(systemName: "arrow.down") }
-                    .disabled(index == count - 1).help("Moins prioritaire")
-                Button(role: .destructive) { model.removeIndexer(ix.id) } label: { Image(systemName: "trash") }
-                    .help("Retirer cette source et sa clé")
+                Button("Tester", action: runTest)
+                if let test, test != "…" { Text(test).foregroundStyle(.secondary).lineLimit(2) }
             }
-        } header: {
-            Text("Source \(index + 1)" + (ix.kind == .site ? " · site public" : " · API Torznab") + (index == 0 && count > 1 ? " · prioritaire" : ""))
-        } footer: {
             if ix.fromBuild {
                 Text("Fournie par la configuration de build (.env). Modifie l'adresse ou la clé pour utiliser tes propres réglages.")
-                    .foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
