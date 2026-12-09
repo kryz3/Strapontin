@@ -121,20 +121,43 @@ public actor IndexerPool {
         return try await e.source.fetchTorrent(item)
     }
 
+    /// Au-delà, une source est laissée de côté pour cette recherche (les autres ne l'attendent pas indéfiniment).
+    public var timeout: TimeInterval = 25
+
+    public struct SourceTimeout: LocalizedError {
+        public var errorDescription: String? { "pas de réponse à temps" }
+    }
+
+    static func withTimeout<T: Sendable>(_ seconds: TimeInterval, _ op: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { g in
+            g.addTask { try await op() }
+            g.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                throw SourceTimeout()
+            }
+            defer { g.cancelAll() }
+            guard let first = try await g.next() else { throw SourceTimeout() }
+            return first
+        }
+    }
+
     /// Ce que chaque source a répondu à la dernière recherche (« Site : 12 », « Site : échec (…) »), pour le journal.
     public private(set) var report: [String] = []
 
     private func gather(_ op: @escaping @Sendable (any IndexerSource) async throws -> [TorznabItem]) async throws -> [TorznabItem] {
         guard !entries.isEmpty else { throw TorznabError.noKey }
-        let outcomes = await withTaskGroup(of: (Int, Result<[TorznabItem], Error>).self) { group in
+        let limit = timeout
+        let outcomes: [Result<[TorznabItem], Error>] = await withTaskGroup(of: (Int, Result<[TorznabItem], Error>).self) { group in
             for (i, e) in entries.enumerated() {
                 group.addTask {
-                    do { return (i, .success(try await op(e.source))) } catch { return (i, .failure(error)) }
+                    do { return (i, .success(try await Self.withTimeout(limit) { try await op(e.source) })) }
+                    catch { return (i, .failure(error)) }
                 }
             }
             var out = [Result<[TorznabItem], Error>?](repeating: nil, count: entries.count)
             for await (i, r) in group { out[i] = r }
-            return out.compactMap { $0 }
+            // une source sans réponse est dite comme telle, jamais confondue avec la suivante
+            return out.map { $0 ?? .failure(SourceTimeout()) }
         }
         var lists: [[TorznabItem]] = []
         var failed: [(name: String, message: String)] = []
@@ -152,7 +175,6 @@ public actor IndexerPool {
             }
         }
         failures = failed
-        if outcomes.count != entries.count { lines.append("(\(outcomes.count) réponses sur \(entries.count))") }
         report = lines
         if lists.isEmpty, let firstError { throw firstError }
         return Self.merge(lists)
