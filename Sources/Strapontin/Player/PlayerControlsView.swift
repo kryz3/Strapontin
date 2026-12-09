@@ -118,60 +118,63 @@ struct PlayerControlsView: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
 
-            if let r = model.resumedAt {
-                HStack(spacing: 12) {
-                    Text("Reprise à \(formatTime(r))").font(.system(size: 13, weight: .semibold))
-                    Button("Depuis le début") { actions.restartFromBeginning() }
-                        .buttonStyle(.plain).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.accentText)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 16).padding(.vertical, 9)
-                .background(.ultraThinMaterial, in: Capsule())
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 20)
-                .transition(.opacity)
-            }
-            if model.showHelp { ShortcutsHelp(live: model.live != nil) { actions.toggleHelp() } }
-            if let v = model.volumeShown {
-                Label(v == 0 ? "Son coupé" : "\(Int(v)) %", systemImage: VolumeControl.icon(volume: v, muted: false))
-                    .font(.system(size: 13, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 20)
-                    .transition(.opacity).allowsHitTesting(false)
-            }
-            if let d = model.subDelayShown {
-                Label("Sous-titres : " + SubDelayText.label(d), systemImage: "captions.bubble")
-                    .font(.system(size: 13, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 20)
-                    .transition(.opacity).allowsHitTesting(false)
-            }
-            if let n = model.subNotice {
-                Label(n, systemImage: "captions.bubble")
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                    .multilineTextAlignment(.center).frame(maxWidth: 560)
+            // notifications du haut : une seule pile au centre, l'une sous l'autre, jamais l'une sur l'autre
+            VStack(spacing: 8) {
+                if let r = model.resumedAt {
+                    HStack(spacing: 12) {
+                        Text("Reprise à \(formatTime(r))").font(.system(size: 13, weight: .semibold))
+                        Button("Depuis le début") { actions.restartFromBeginning() }
+                            .buttonStyle(.plain).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.accentText)
+                    }
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 16).padding(.vertical, 9)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 64)
-                    .transition(.opacity).allowsHitTesting(false)
-            }
-            if let n = model.live?.notice, !(model.live?.reconnecting ?? false) {
-                Label(n, systemImage: "dial.medium")
-                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(.ultraThinMaterial, in: Capsule())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 20)
-                    .transition(.opacity).allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+                if let live = model.live, live.reconnecting, !live.failed {
+                    Label("Reconnexion…", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .transition(.opacity).allowsHitTesting(false)
+                } else if let n = model.live?.notice {
+                    Label(n, systemImage: "dial.medium")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .transition(.opacity).allowsHitTesting(false)
+                }
+                if let v = model.volumeShown {
+                    Label(v == 0 ? "Son coupé" : "\(Int(v)) %", systemImage: VolumeControl.icon(volume: v, muted: false))
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .transition(.opacity).allowsHitTesting(false)
+                }
+                if let d = model.subDelayShown {
+                    Label("Sous-titres : " + SubDelayText.label(d), systemImage: "captions.bubble")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .transition(.opacity).allowsHitTesting(false)
+                }
+                if let n = model.subNotice {
+                    Label(n, systemImage: "captions.bubble")
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                        .multilineTextAlignment(.center).frame(maxWidth: 560)
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                        .transition(.opacity).allowsHitTesting(false)
+                }
             }
-            if let live = model.live, live.reconnecting, !live.failed {
-                Label("Reconnexion…", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 20)
-                    .transition(.opacity).allowsHitTesting(false)
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 20)
+            .animation(.easeInOut(duration: 0.2), value: model.resumedAt == nil)
+            .animation(.easeInOut(duration: 0.2), value: model.volumeShown == nil)
+            .animation(.easeInOut(duration: 0.2), value: model.subDelayShown == nil)
+            .animation(.easeInOut(duration: 0.2), value: model.subNotice)
+            .animation(.easeInOut(duration: 0.2), value: model.live?.notice)
+            .animation(.easeInOut(duration: 0.2), value: model.live?.reconnecting)
+            if model.showHelp { ShortcutsHelp(live: model.live != nil) { actions.toggleHelp() } }
             if let n = model.typedNumber {
                 Text(n).font(.system(size: 54, weight: .bold).monospacedDigit()).foregroundStyle(.white)
                     .padding(.horizontal, 24).padding(.vertical, 8)
