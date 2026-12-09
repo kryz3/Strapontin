@@ -90,6 +90,7 @@ public actor SiteIndexer: IndexerSource {
         let kw = SiteFilters.apply(definition.keywordsFilters, to: keywords.trimmingCharacters(in: .whitespaces))
         v["Keywords"] = kw
         v["Query.Keywords"] = kw
+        v["Config.sitelink"] = base.absoluteString
         return v
     }
 
@@ -110,7 +111,10 @@ public actor SiteIndexer: IndexerSource {
                 try? await Task.sleep(nanoseconds: UInt64(min(definition.requestDelay, 3) * 1_000_000_000))
             }
             let items: [TorznabItem]
-            do { items = try parse(html: try await get(url), values: v) } catch { if n == 0 { throw error } else { break } }
+            do {
+                let body = try await get(url)
+                items = definition.responseJSON ? try parse(json: body, values: v) : try parse(html: body, values: v)
+            } catch { if n == 0 { throw error } else { break } }
             for it in items where ids.insert(it.id).inserted { all.append(it) }
             if items.isEmpty { break }
         }
@@ -191,8 +195,89 @@ public actor SiteIndexer: IndexerSource {
         } else if let t = f.text {
             raw = SiteTemplate.render(t, values)
         }
-        guard let raw else { return f.defaultValue }
+        guard let raw else { return f.defaultValue.map { SiteTemplate.render($0, values) } }
         return SiteFilters.apply(f.filters, to: raw, values).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: lecture d'une réponse JSON (API)
+
+    func parse(json body: String, values: [String: String]) throws -> [TorznabItem] {
+        guard let root = try? JSONSerialization.jsonObject(with: Data(body.utf8), options: [.fragmentsAllowed]) else {
+            throw TorznabError.notTorznab
+        }
+        // « $ » = la racine ; un filtre après (« $:has(…) ») n'est pas géré
+        var path = SiteTemplate.render(definition.rowsSelector, values).trimmingCharacters(in: .whitespaces)
+        if let colon = path.firstIndex(of: ":") { path = String(path[..<colon]) }
+        if path.hasPrefix("$") { path.removeFirst() }
+        if path.hasPrefix(".") { path.removeFirst() }
+        let found: Any? = path.isEmpty ? root : Self.lookup(path, in: root)
+        let list: [Any] = (found as? [Any]) ?? (found.map { [$0] } ?? [])
+        var rows: [(row: Any, parent: Any?)] = []
+        for r in list {
+            if let attr = definition.rowsAttribute {
+                let child = Self.lookup(attr, in: r)
+                if definition.rowsMultiple, let children = child as? [Any] { rows += children.map { ($0, r) } }
+                else if let child { rows.append((child, r)) }
+            } else {
+                rows.append((r, nil))
+            }
+        }
+        var out: [TorznabItem] = []
+        for (row, parent) in rows {
+            var v = values
+            var ok = true
+            for f in definition.fields {
+                guard let value = jsonField(f, row: row, parent: parent, values: v) else {
+                    if !f.optional, f.name == "title" { ok = false }
+                    continue
+                }
+                v["Result." + f.name] = value
+            }
+            guard ok, let item = item(from: v) else { continue }
+            // l'API d'un grand site répond une ligne factice quand il n'y a rien
+            if let h = item.infoHash, h.allSatisfy({ $0 == "0" }) { continue }
+            out.append(item)
+        }
+        return out
+    }
+
+    func jsonField(_ f: SiteDefinition.Field, row: Any, parent: Any?, values: [String: String]) -> String? {
+        var raw: String?
+        if let sel = f.selector.map({ SiteTemplate.render($0, values) }) {
+            let value = sel.hasPrefix("..") ? parent.flatMap { Self.lookup(String(sel.dropFirst(2)), in: $0) } : Self.lookup(sel, in: row)
+            guard let text = value.flatMap(Self.text) else { return f.defaultValue.map { SiteTemplate.render($0, values) } }
+            if !f.cases.isEmpty {
+                raw = f.cases.first { $0.0 == text }?.1 ?? f.cases.first { $0.0 == "*" }?.1
+            } else {
+                raw = text
+            }
+        } else if let t = f.text {
+            raw = SiteTemplate.render(t, values)
+        }
+        guard let raw else { return f.defaultValue.map { SiteTemplate.render($0, values) } }
+        return SiteFilters.apply(f.filters, to: raw, values).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// « data.movies », « torrents.0.hash »…
+    static func lookup(_ path: String, in obj: Any) -> Any? {
+        var cur: Any? = obj
+        for key in path.split(separator: ".").map(String.init) {
+            let k = key.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: "")
+            if let d = cur as? [String: Any] { cur = d[k] }
+            else if let a = cur as? [Any], let i = Int(k), a.indices.contains(i) { cur = a[i] }
+            else { return nil }
+        }
+        return cur is NSNull ? nil : cur
+    }
+
+    static func text(_ v: Any) -> String? {
+        switch v {
+        case let s as String: return s
+        case let n as NSNumber:
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return n.boolValue ? "true" : "false" }
+            return n.stringValue
+        default: return nil
+        }
     }
 
     func absolute(_ s: String?) -> String? {
@@ -210,9 +295,14 @@ public actor SiteIndexer: IndexerSource {
         var cats: [Int] = []
         if let c = r("category") { cats = c.split(separator: ",").compactMap { definition.categoryMap[String($0)] ?? Int($0) } }
         if let d = r("categorydesc"), let n = Newznab.category(named: d) { cats.append(n) }
-        var it = TorznabItem(title: title, guid: details ?? download ?? title, size: r("size").map(SiteFilters.size) ?? 0,
+        var it = TorznabItem(title: title, guid: download ?? details ?? title, size: r("size").map(SiteFilters.size) ?? 0,
                              categories: cats)
         if let d = download, d.hasPrefix("magnet:") { it.magnet = d } else { it.link = download }
+        // API qui ne donne que l'empreinte : on fabrique le magnet (comme Prowlarr), avec quelques trackers publics
+        if it.magnet == nil, it.link == nil || it.link == details, let h = r("infohash"), h.count == 40 || h.count == 32 {
+            it.magnet = Self.magnet(hash: h, name: title)
+            it.link = nil
+        }
         it.detailsURL = details
         it.infoHash = r("infohash")?.lowercased() ?? it.magnet.flatMap { TorrentPayload.infoHash(magnet: $0) }
         it.seeders = r("seeders").flatMap(SiteFilters.int)
@@ -223,6 +313,17 @@ public actor SiteIndexer: IndexerSource {
         it.imdbId = r("imdb") ?? r("imdbid")
         if let f = r("downloadvolumefactor") { it.downloadFactor = Double(f) }
         return it
+    }
+
+    static let publicTrackers = [
+        "udp://tracker.opentrackr.org:1337/announce", "udp://open.demonii.com:1337/announce",
+        "udp://tracker.torrent.eu.org:451/announce", "udp://exodus.desync.com:6969/announce",
+    ]
+
+    static func magnet(hash: String, name: String) -> String {
+        let dn = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+"))) ?? ""
+        let tr = publicTrackers.map { "&tr=" + ($0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") }.joined()
+        return "magnet:?xt=urn:btih:\(hash.lowercased())&dn=\(dn)" + tr
     }
 
     // MARK: téléchargement

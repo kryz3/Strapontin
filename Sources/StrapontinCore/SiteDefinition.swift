@@ -53,6 +53,11 @@ public struct SiteDefinition: Sendable, Equatable {
     public var searchInputs: [(String, String)]
     public var keywordsFilters: [Filter]
     public var rowsSelector: String
+    /// Réponse en JSON (API) plutôt qu'en page HTML ; lignes alors désignées par un chemin (« data.movies »).
+    public var responseJSON: Bool
+    /// JSON : chaque ligne se déplie en ses éléments de ce champ (« torrents » d'un film), le parent restant lisible par « ..x ».
+    public var rowsAttribute: String?
+    public var rowsMultiple: Bool
     public var fields: [Field]
     public var downloadSelectors: [Selector]
 
@@ -123,6 +128,10 @@ public struct SiteDefinition: Sendable, Equatable {
         keywordsFilters = filters(search["keywordsfilters"])
         guard let rows = search["rows"] as? [String: Any], let rs = str(rows["selector"]) else { throw ParseError.missing("search.rows") }
         rowsSelector = rs
+        let response = paths?.first?["response"] as? [String: Any] ?? search["response"] as? [String: Any]
+        responseJSON = str(response?["type"])?.lowercased() == "json"
+        rowsAttribute = str(rows["attribute"])
+        rowsMultiple = str(rows["multiple"]) == "true"
         // l'ordre compte : un champ « text » peut reprendre un champ lu avant lui. Yams garde l'ordre du fichier
         // seulement avec un nœud : on relit donc les clés de « fields » dans l'ordre du texte.
         let fieldsNode = (try? Yams.compose(yaml: yaml))?["search"]?["fields"]
@@ -239,7 +248,8 @@ public enum SiteTemplate {
         case "eq": return args.count >= 2 && args.dropFirst().contains(args[0]) ? "true" : "false"
         case "ne": return args.count >= 2 && args[0] != args[1] ? "true" : "false"
         case "re_replace": return args.count == 3 ? SiteFilters.reReplace(args[0], args[1], args[2]) : ""
-        case "join", "print": return args.joined()
+        case "join": return args.first ?? ""   // listes (catégories) : pas gérées, valeur vide
+        case "print": return args.joined()
         default: return atoms.count == 1 ? atom(head, values) : ""
         }
     }
@@ -376,6 +386,9 @@ public enum SiteFilters {
         if let n = firstGroup(t, #"(\d+)"#).flatMap(Double.init), let u = units.first(where: { t.contains($0.0) }) {
             return now.addingTimeInterval(-n * u.1)
         }
+        // horodatage Unix (API JSON)
+        let digits = s.trimmingCharacters(in: .whitespaces)
+        if digits.count >= 9, digits.allSatisfy(\.isNumber), let n = Double(digits) { return Date(timeIntervalSince1970: n) }
         if t.contains("today") || t.contains("aujourd") { return now }
         if t.contains("yesterday") || t.contains("hier") { return now.addingTimeInterval(-86400) }
         let f = DateFormatter()
