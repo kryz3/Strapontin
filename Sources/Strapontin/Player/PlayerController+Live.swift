@@ -359,7 +359,7 @@ extension PlayerController {
                     main = try await client.search(query: query, languages: langs)
                 }
                 let r = OpenSubtitlesClient.merge(main, hashed: hashed, languages: langs, videoNames: names, videoFps: videoFps)
-                model.onlineSubs = r.isEmpty ? .message("Aucun sous-titre trouvé en \(langs.joined(separator: ", ")).") : .results(Array(r.prefix(8)))
+                model.onlineSubs = r.isEmpty ? .message("Aucun sous-titre trouvé en \(langs.joined(separator: ", ")).") : .results(Array(r.prefix(1)))
                 // épisode suivant : le meilleur est chargé tout de suite ; sinon on attend un clic
                 if autoPick, let best = r.first { pickOnlineSubtitle(best.id, result: best) }
             } catch {

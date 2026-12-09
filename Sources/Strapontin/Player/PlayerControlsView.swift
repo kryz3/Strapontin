@@ -644,7 +644,7 @@ struct TracksPanel: View {
                     .padding(.horizontal, 10)
             }
         case .results(let list):
-            Text(list.count > 1 ? "EN LIGNE · LE MEILLEUR EST CHARGÉ, LES AUTRES AU CHOIX" : "EN LIGNE").font(.system(size: 10, weight: .heavy)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 8)
+            Text("EN LIGNE").font(.system(size: 10, weight: .heavy)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 8)
             ForEach(list) { r in
                 row(Self.onlineLabel(r), selected: r.id == loadedOnline) { pickOnline(r.id) }
                     .help(Self.onlineHelp(r))
