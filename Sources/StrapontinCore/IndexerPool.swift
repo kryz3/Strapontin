@@ -15,13 +15,18 @@ extension TorznabClient: IndexerSource {}
 
 /// Réglages d'une source, enregistrés avec l'app (la clé, elle, est dans son propre fichier 0600).
 public struct IndexerConfig: Codable, Identifiable, Hashable, Sendable {
-    public enum Kind: String, Codable, Sendable { case torznab }
+    public enum Kind: String, Codable, Sendable {
+        /// API Torznab : l'indexeur lui-même, ou Jackett / Prowlarr.
+        case torznab
+        /// Site public lu dans l'app, d'après sa définition Prowlarr / Jackett (pas de clé).
+        case site
+    }
 
     /// Identifiant stable : sert au nom du fichier de clé et à relier un résultat à sa source.
     public var id: String
     public var name: String
     public var kind: Kind
-    /// URL complète de l'API Torznab.
+    /// URL complète de l'API Torznab ; pour un site, son adresse (vide = la première de la définition).
     public var endpoint: String
     public var enabled: Bool
     /// Catégories Newznab, séparées par des virgules (vide = 2000 pour les films, 5000 pour les séries).
@@ -29,6 +34,9 @@ public struct IndexerConfig: Codable, Identifiable, Hashable, Sendable {
     public var tvCategories: String
     /// Venue de la configuration de build (.env), tant qu'on n'y a pas touché.
     public var fromBuild: Bool
+    /// Site : nom de la définition chez Prowlarr (ou adresse du fichier), et son contenu YAML.
+    public var definitionId: String?
+    public var definition: String?
 
     /// La source reprise des versions à un seul indexeur : sa clé reste dans « indexer-key ».
     public static let primaryId = "principal"

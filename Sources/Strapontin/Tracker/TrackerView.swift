@@ -202,11 +202,12 @@ struct TrackerSettings: View {
                 IndexerSection(ix: ix, index: i, count: model.indexers.count)
             }
             Section {
-                Button {
-                    model.addIndexer()
-                } label: { Label("Ajouter une source", systemImage: "plus") }
+                HStack {
+                    Button { model.addIndexer(.site) } label: { Label("Ajouter un site", systemImage: "globe") }
+                    Button { model.addIndexer(.torznab) } label: { Label("Ajouter une API Torznab", systemImage: "plus") }
+                }
             } footer: {
-                Text("Toutes les sources actives sont interrogées ensemble. En cas de doublon, la première de la liste l'emporte ; si l'une est en panne, les autres prennent le relais. Les adresses sont celles d'une API Torznab : ton indexeur, ou ce que donne Jackett / Prowlarr pour lui. Les clés API (pas des passkeys) restent sur ce Mac, dans des fichiers que toi seul peux lire.")
+                Text("Toutes les sources actives sont interrogées ensemble. En cas de doublon, la première de la liste l'emporte ; si l'une est en panne, les autres prennent le relais. Un site public se branche par le nom de sa définition Prowlarr, lu directement par Strapontin. Une API Torznab : ton indexeur, ou ce que donne Jackett / Prowlarr pour lui ; les clés API (pas des passkeys) restent sur ce Mac, dans des fichiers que toi seul peux lire.")
                     .foregroundStyle(.secondary)
             }
             Section("Suivi automatique") {
@@ -224,12 +225,46 @@ struct TrackerSettings: View {
 
 /// Une source dans les réglages : adresse, clé, catégories, ordre.
 private struct IndexerSection: View {
+    /// Site public : définition Prowlarr (par son nom) et adresse actuelle du site.
+    @ViewBuilder private var siteFields: some View {
+        let def = model.siteDefinition(model.indexers.first { $0.id == ix.id } ?? ix)
+        HStack {
+            TextField("Définition Prowlarr", text: $definitionName, prompt: Text("nom-du-site"))
+                .onAppear { if definitionName.isEmpty { definitionName = ix.definitionId ?? "" } }
+                .onSubmit(load)
+            Button(def == nil ? "Charger" : "Mettre à jour", action: load).disabled(definitionName.isEmpty || loading)
+            if loading { ProgressView().controlSize(.small) }
+        }
+        if let def {
+            Text("\(def.name) : \(def.requiresLogin ? "demande un compte, non géré" : "site public")")
+                .font(.caption).foregroundStyle(def.requiresLogin ? .orange : .secondary)
+        }
+        TextField("Adresse du site", text: binding(\.endpoint, resetsBuild: false),
+                  prompt: Text(def?.links.first ?? "https://site.exemple/"))
+        Text("Le nom du fichier de définition chez Prowlarr (sans .yml), ou l'adresse d'un fichier de définition. Adresse vide = celle de la définition ; ces sites changent souvent de domaine, mets ici le nouveau.")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    private func load() {
+        let name = definitionName
+        loading = true
+        Task {
+            do {
+                let d = try await model.loadDefinition(name, for: ix.id)
+                test = "✓ Définition « \(d.name) » chargée"
+            } catch { test = error.localizedDescription }
+            loading = false
+        }
+    }
+
     let ix: IndexerConfig
     let index: Int
     let count: Int
     @StateObject private var model = TrackerModel.shared
     @State private var test: String?
     @State private var showCategories = false
+    @State private var definitionName = ""
+    @State private var loading = false
 
     private func binding<T>(_ path: WritableKeyPath<IndexerConfig, T>, resetsBuild: Bool = true) -> Binding<T> {
         Binding(get: { (model.indexers.first { $0.id == ix.id } ?? ix)[keyPath: path] },
@@ -244,8 +279,10 @@ private struct IndexerSection: View {
         Section {
             TextField("Nom", text: binding(\.name, resetsBuild: false))
             Toggle("Active", isOn: binding(\.enabled, resetsBuild: false))
-            TextField("Adresse de l'API Torznab", text: binding(\.endpoint), prompt: Text("https://indexeur.exemple/api"))
-            SecureField("Clé API", text: Binding(get: { model.key(for: ix.id) }, set: { model.setKey($0, for: ix.id) }))
+            if ix.kind == .site { siteFields } else {
+                TextField("Adresse de l'API Torznab", text: binding(\.endpoint), prompt: Text("https://indexeur.exemple/api"))
+                SecureField("Clé API", text: Binding(get: { model.key(for: ix.id) }, set: { model.setKey($0, for: ix.id) }))
+            }
             DisclosureGroup("Catégories", isExpanded: $showCategories) {
                 TextField("Films", text: binding(\.movieCategories, resetsBuild: false), prompt: Text("2000"))
                 TextField("Séries", text: binding(\.tvCategories, resetsBuild: false), prompt: Text("5000"))
@@ -255,12 +292,8 @@ private struct IndexerSection: View {
             HStack {
                 Button("Tester") {
                     let current = model.indexers.first { $0.id == ix.id } ?? ix
-                    Task {
-                        do {
-                            let caps = try await model.makeClient(current).caps()
-                            test = "✓ Connecté (\(caps.categories.count) catégories)"
-                        } catch { test = error.localizedDescription }
-                    }
+                    test = "…"
+                    Task { test = await model.test(current) }
                 }
                 if let test { Text(test).foregroundStyle(.secondary).lineLimit(2) }
                 Spacer()
@@ -272,7 +305,7 @@ private struct IndexerSection: View {
                     .help("Retirer cette source et sa clé")
             }
         } header: {
-            Text(index == 0 ? "Source principale" : "Source de secours \(index)")
+            Text((index == 0 ? "Source principale" : "Source de secours \(index)") + (ix.kind == .site ? " · site" : ""))
         } footer: {
             if ix.fromBuild {
                 Text("Fournie par la configuration de build (.env). Modifie l'adresse ou la clé pour utiliser tes propres réglages.")

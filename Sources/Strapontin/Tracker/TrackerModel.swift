@@ -120,10 +120,20 @@ final class TrackerModel: ObservableObject {
         loadState()
     }
 
-    /// Une source prête : active, avec une adresse et une clé.
+    /// Une source prête : active, avec une adresse et une clé (un site : avec sa définition).
     func isReady(_ ix: IndexerConfig) -> Bool {
-        ix.enabled && !ix.endpoint.trimmingCharacters(in: .whitespaces).isEmpty
-            && !(keys[ix.id] ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        guard ix.enabled else { return false }
+        switch ix.kind {
+        case .torznab:
+            return !ix.endpoint.trimmingCharacters(in: .whitespaces).isEmpty
+                && !(keys[ix.id] ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        case .site:
+            return siteDefinition(ix) != nil
+        }
+    }
+
+    func siteDefinition(_ ix: IndexerConfig) -> SiteDefinition? {
+        ix.definition.flatMap { try? SiteDefinition(yaml: $0) }
     }
 
     var configured: Bool { indexers.contains(where: isReady) || EssaiHarness.fakeTracker != nil }
@@ -139,8 +149,18 @@ final class TrackerModel: ObservableObject {
         pool = nil
     }
 
-    func addIndexer() {
-        indexers.append(IndexerConfig(name: "Source \(indexers.count + 1)"))
+    func addIndexer(_ kind: IndexerConfig.Kind = .torznab) {
+        indexers.append(IndexerConfig(name: kind == .site ? "Site \(indexers.count + 1)" : "Source \(indexers.count + 1)", kind: kind))
+    }
+
+    /// Télécharge la définition d'un site (nom Prowlarr ou adresse du fichier) et la garde avec la source.
+    func loadDefinition(_ idOrURL: String, for id: String) async throws -> SiteDefinition {
+        let (yaml, def) = try await SiteDefinition.fetch(idOrURL)
+        guard let i = indexers.firstIndex(where: { $0.id == id }) else { return def }
+        indexers[i].definitionId = idOrURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        indexers[i].definition = yaml
+        if indexers[i].name.hasPrefix("Site ") || indexers[i].name.isEmpty { indexers[i].name = def.name }
+        return def
     }
 
     /// Retire une source et sa clé.
@@ -154,11 +174,37 @@ final class TrackerModel: ObservableObject {
         indexers.swapAt(i, i + offset)
     }
 
-    /// Client pour une source (bouton « Tester » des réglages compris).
+    /// Client pour une source Torznab (bouton « Tester » des réglages compris).
     func makeClient(_ ix: IndexerConfig) -> TorznabClient {
         TorznabClient(endpoint: ix.endpoint, apiKey: key(for: ix.id),
                       movieCategories: IndexerConfig.categories(ix.movieCategories),
                       tvCategories: IndexerConfig.categories(ix.tvCategories))
+    }
+
+    func makeSource(_ ix: IndexerConfig) -> (any IndexerSource)? {
+        switch ix.kind {
+        case .torznab: return makeClient(ix)
+        case .site:
+            return siteDefinition(ix).map {
+                SiteIndexer(definition: $0, address: ix.endpoint, movieCategories: IndexerConfig.categories(ix.movieCategories),
+                            tvCategories: IndexerConfig.categories(ix.tvCategories))
+            }
+        }
+    }
+
+    /// « Tester » : une recherche des nouveautés (site) ou les capacités de l'API (Torznab).
+    func test(_ ix: IndexerConfig) async -> String {
+        do {
+            switch ix.kind {
+            case .torznab:
+                let caps = try await makeClient(ix).caps()
+                return "✓ Connecté (\(caps.categories.count) catégories)"
+            case .site:
+                guard let s = makeSource(ix) else { return "Charge d'abord la définition du site." }
+                let items = try await s.search("", categories: [], limit: 100, offset: 0)
+                return items.isEmpty ? "Connecté, mais aucun résultat lu : la page a peut-être changé." : "✓ \(items.count) résultats lus"
+            }
+        } catch { return error.localizedDescription }
     }
 
     private func tracker() throws -> IndexerPool {
@@ -169,7 +215,9 @@ final class TrackerModel: ObservableObject {
         if let fake = EssaiHarness.fakeTracker {
             p = IndexerPool([.init(id: "essai", name: "Essai", source: TorznabClient(endpoint: fake, apiKey: "essai"))])
         } else {
-            p = IndexerPool(indexers.filter(isReady).map { .init(id: $0.id, name: $0.name, source: makeClient($0)) })
+            p = IndexerPool(indexers.filter(isReady).compactMap { ix in
+                makeSource(ix).map { .init(id: ix.id, name: ix.name, source: $0) }
+            })
         }
         pool = p
         return p
