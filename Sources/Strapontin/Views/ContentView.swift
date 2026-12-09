@@ -465,7 +465,7 @@ struct TrackerErrorNote: View {
     var body: some View {
         if let e = tracker.error {
             HStack(spacing: 10) {
-                Label("Recherche automatique des téléchargements : \(e)", systemImage: "exclamationmark.triangle.fill")
+                Label("Téléchargements : \(e)", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 13)).foregroundStyle(.orange).lineLimit(2)
                 Button { tracker.error = nil } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("Masquer")

@@ -632,6 +632,8 @@ struct PreviewDetailView: View {
             // trois façons de regarder, selon ce qui est disponible : la bibliothèque, le streaming IPTV, le téléchargement
             if kind == .movie, store.item(id: key) == nil {
                 PlaySourceButton(key: TitleKey(.movie, tmdbId), title: m.title, titles: [m.title, m.originalTitle ?? ""], year: m.year)
+                // catalogue IPTV pas encore chargé (lancement) : le bouton de lecture peut encore venir
+                CatalogLoadingPill()
             }
             if let item = store.item(id: key) {
                 // arrivé dans la bibliothèque (la page bascule aussi d'elle-même sur la fiche complète)

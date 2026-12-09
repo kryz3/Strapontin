@@ -176,9 +176,6 @@ struct PlaySourceButton: View {
                 }
             }
             .task(id: key.id) { options = await Sources.all(key, titles: titles.isEmpty ? [title] : titles, year: year) }
-        } else if !compact {
-            // pas encore de source : le catalogue IPTV se charge peut-être encore (lancement), le bouton viendra
-            CatalogLoadingPill()
         }
     }
 }

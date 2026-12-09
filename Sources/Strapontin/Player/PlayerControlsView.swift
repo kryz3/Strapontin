@@ -137,7 +137,7 @@ struct PlayerControlsView: View {
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(.ultraThinMaterial, in: Capsule())
                         .transition(.opacity).allowsHitTesting(false)
-                } else if let n = model.live?.notice {
+                } else if !(model.live?.reconnecting ?? false), let n = model.live?.notice {
                     Label(n, systemImage: "dial.medium")
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 14).padding(.vertical, 8)

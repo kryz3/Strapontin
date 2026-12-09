@@ -163,9 +163,10 @@ struct EpisodesPanel: View {
                 }
             }
         }
-        .disabled(file == nil && stream == nil)
+        // téléchargeable : la ligne reste nette (son bouton « Télécharger » agit), un clic dessus ne fait rien
+        .disabled(file == nil && stream == nil && !downloadable(status))
         .overlay(alignment: .bottomTrailing) {
-            if file == nil, stream == nil, case .available = status {
+            if file == nil, stream == nil, downloadable(status) {
                 Button { series.downloadEpisode(season: shown, episode: n) } label: {
                     Label("Télécharger", systemImage: "arrow.down").font(.system(size: 11, weight: .semibold))
                         .padding(.horizontal, 10).padding(.vertical, 5)
@@ -176,6 +177,11 @@ struct EpisodesPanel: View {
                 .padding(10)
             }
         }
+    }
+
+    private func downloadable(_ s: EpisodeStatus) -> Bool {
+        if case .available = s { return true }
+        return false
     }
 
     @ViewBuilder private func stateLine(_ status: EpisodeStatus, file: MediaFile?) -> some View {
