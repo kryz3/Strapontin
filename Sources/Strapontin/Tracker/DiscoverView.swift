@@ -814,7 +814,7 @@ struct ReleaseRow: View {
                         if recommended { Badge(text: "RECOMMANDÉE", color: Theme.accent) }
                         Text(plain).font(.system(size: 14, weight: .semibold))
                     }
-                    Text(availability).font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text([availability, sourceName].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 20)
                 VStack(alignment: .trailing, spacing: 3) {
@@ -851,7 +851,10 @@ struct ReleaseRow: View {
         case .vfq?: p.append("Français (Québec)")
         case .vostfr?: p.append("VO sous-titrée")
         case .vo?: p.append("VO")
-        default: break
+        case nil:
+            // le nom ne dit rien de la langue : on le dit plutôt que de laisser croire qu'on a oublié
+            let n = release.item.releaseName.lowercased()
+            p.append(n.range(of: #"\benglish\b|\beng\b|\bvo\b"#, options: .regularExpression) != nil ? "VO (anglais)" : "Langue non indiquée")
         }
         let q = release.item.releaseName.lowercased()
         if q.range(of: #"\bdv\b|dolby.?vision|\bdovi\b"#, options: .regularExpression) != nil { p.append("Dolby Vision") }
@@ -860,6 +863,13 @@ struct ReleaseRow: View {
         if release.info.isSeasonPack { p.append("Saison complète") }
         else if let r = release.info.episodes { p.append(r.count > 1 ? "Épisodes \(r.lowerBound) à \(r.upperBound)" : "Épisode \(r.lowerBound)") }
         return p.isEmpty ? "Version" : p.joined(separator: " · ")
+    }
+
+    /// La source qui a donné cette version, quand il y en a plusieurs.
+    private var sourceName: String? {
+        let list = TrackerModel.shared.indexers.filter(\.enabled)
+        guard list.count > 1, let id = release.item.sourceId else { return nil }
+        return list.first { $0.id == id }?.name
     }
 
     /// Si le téléchargement ira vite, d'après le nombre de personnes qui partagent la version.

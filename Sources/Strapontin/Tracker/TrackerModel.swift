@@ -268,6 +268,7 @@ final class TrackerModel: ObservableObject {
             })
         }
         pool = p
+        Self.journal("Sources interrogées : " + indexers.map { "\($0.name) (\(isReady($0) ? "prête" : $0.enabled ? "pas prête" : "inactive"))" }.joined(separator: ", "))
         return p
     }
 
@@ -371,7 +372,8 @@ final class TrackerModel: ObservableObject {
         }
         .sorted(by: RankedRelease.better)
         let what = media.kind == .movie ? media.title : "\(media.title) S\(season ?? 0)" + (episode.map { "E\($0)" } ?? "")
-        Self.journal("\(what) : \(items.count) résultats, \(ranked.count) retenus · " + (await t.report).joined(separator: " · "))
+        Self.journal("\(what) : \(items.count) résultats, \(ranked.count) retenus · [\(t.names.joined(separator: ", "))] " + (await t.report).joined(separator: " · ")
+                      + " · ex. : " + items.prefix(3).map(\.releaseName).joined(separator: " | "))
         if media.kind == .movie { noteVersions(ranked.count, for: media.key) }
         return ranked
     }

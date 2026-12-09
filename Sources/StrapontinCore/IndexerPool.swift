@@ -78,9 +78,10 @@ public actor IndexerPool {
     /// Sources en échec lors de la dernière recherche : nom → message.
     public private(set) var failures: [(name: String, message: String)] = []
 
-    public init(_ entries: [Entry]) { self.entries = entries }
+    public init(_ entries: [Entry]) { self.entries = entries; names = entries.map(\.name) }
 
     public var isEmpty: Bool { entries.isEmpty }
+    public nonisolated let names: [String]
 
     /// Recherche libre (`query` vide = derniers ajouts). `kind` nil = films et séries.
     public func search(_ query: String, kind: MediaKind?, limit: Int = 100) async throws -> [TorznabItem] {
@@ -151,6 +152,7 @@ public actor IndexerPool {
             }
         }
         failures = failed
+        if outcomes.count != entries.count { lines.append("(\(outcomes.count) réponses sur \(entries.count))") }
         report = lines
         if lists.isEmpty, let firstError { throw firstError }
         return Self.merge(lists)
