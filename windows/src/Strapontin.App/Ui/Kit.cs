@@ -315,6 +315,16 @@ sealed class Reactive : ContentControl
         IsTabStop = false;
         foreach (var (s, p) in sources) this.Watch(s, Rebuild, false, p);
         Rebuild();
+        // hors de l'arbre (contenu d'un menu fermé, page cachée), la zone n'écoute pas ses modèles : ce qui a changé
+        // entre-temps est rattrapé quand elle réapparaît. Sans ça, le menu des pistes restait sur « Aucune piste »,
+        // construit avant que le fichier soit ouvert. Le premier affichage juste après la construction n'en a pas besoin.
+        var built = DateTime.UtcNow;
+        var shown = false;
+        Loaded += (_, _) =>
+        {
+            if (shown || DateTime.UtcNow - built > TimeSpan.FromMilliseconds(500)) Rebuild();
+            shown = true;
+        };
     }
 
     public void Rebuild() => Content = build();

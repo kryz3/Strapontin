@@ -316,7 +316,7 @@ public sealed class MpvPlayer : IDisposable
             if (title != null) parts.Add(title);
             if (p.GetNow(pre + "codec") is { } codec) parts.Add(codec.ToUpperInvariant());
             var channels = p.GetNow(pre + "demux-channel-count");
-            if (type == "audio" && channels != null) parts.Add($"{channels} canaux");
+            if (type == "audio" && channels != null) parts.Add(channels == "1" ? "1 canal" : $"{channels} canaux");
             var forced = p.GetNow(pre + "forced") == "yes";
             var external = p.GetNow(pre + "external") == "yes";
             if (forced) parts.Add("forcé");

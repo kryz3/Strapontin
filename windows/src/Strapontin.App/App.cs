@@ -93,16 +93,25 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Ui.Nav.Shared.ShowWelcome += () => _ = Ui.Welcome.Show(window.Content?.XamlRoot);
         if (!Ui.Welcome.Done && window.Content is FrameworkElement content)
             content.Loaded += (_, _) => { if (!Ui.Welcome.Done) UiThread.After(TimeSpan.FromMilliseconds(600), () => _ = Ui.Welcome.Show(content.XamlRoot)); };
-        // « Strapontin --play a.mkv [b.mkv…] » : ouvre directement la lecture (enchaînée si plusieurs fichiers)
-        var pl = Array.IndexOf(args, "--play");
-        if (pl >= 0)
+        PlayArgs(args);
+        // lancements suivants, redirigés ici par SingleInstance : la fenêtre revient devant, « --play » lit le fichier
+        SingleInstance.Relaunched += relaunchArgs =>
         {
-            var paths = args.Skip(pl + 1).TakeWhile(a => !a.StartsWith('-')).ToList();
-            if (paths.Count > 0) PlayerSession.Play(paths.Select(p => new PlayItem(p, Path.GetFileName(p), null, 0)).ToList());
-        }
+            if (window is { } w) { w.Activate(); Interop.Win32.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(w)); }
+            PlayArgs(relaunchArgs);
+        };
         // copie d'essai pilotée par un script (CI)
         var es = Array.IndexOf(args, "--essai");
         if (Essai.Enabled && es >= 0 && es + 1 < args.Length) _ = EssaiScript.Run(args[es + 1], window);
+    }
+
+    /// « Strapontin --play a.mkv [b.mkv…] » : ouvre directement la lecture (enchaînée si plusieurs fichiers).
+    static void PlayArgs(IReadOnlyList<string> args)
+    {
+        var pl = args.ToList().IndexOf("--play");
+        if (pl < 0) return;
+        var paths = args.Skip(pl + 1).TakeWhile(a => !a.StartsWith('-')).ToList();
+        if (paths.Count > 0) PlayerSession.Play(paths.Select(p => new PlayItem(p, Path.GetFileName(p), null, 0)).ToList());
     }
 
     [STAThread]
@@ -116,6 +125,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
         if (args.Contains("--build-info")) { SelfTest.BuildInfo(); return 0; }
 
         WinRT.ComWrappersSupport.InitializeComWrappers();
+        // une seule Strapontin à la fois : deux copies se partageraient la bibliothèque, les réglages et le moteur de
+        // téléchargement. Un second lancement (menu Démarrer, « --play fichier ») est confié à celle qui tourne.
+        if (!args.Contains("--selftest-window") && !args.Contains("--essai") && SingleInstance.RedirectToRunning()) return 0;
         Application.Start(p =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
