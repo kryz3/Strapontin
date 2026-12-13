@@ -317,8 +317,17 @@ static partial class Pages
 
     /// Onglet « En téléchargement » (tant qu'il y en a en cours).
     public static FrameworkElement Downloading() => new Reactive(() =>
-        Grid("En téléchargement", [], DownloadsModel.Shared.VisibleEntries().Where(e => !e.IsDone).ToList()),
-        Reactive.On(DownloadsModel.Shared, nameof(DownloadsModel.Entries)));
+        Scroll(GridBody("En téléchargement", [], DownloadsModel.Shared.VisibleEntries().Where(e => !e.IsDone).ToList(), null, TrackerErrorNote())),
+        Reactive.On(DownloadsModel.Shared, nameof(DownloadsModel.Entries)), Reactive.On(TrackerModel.Shared, nameof(TrackerModel.Error)));
+
+    /// Erreur du suivi automatique (vérification des sorties, envoi au moteur…) : sa place est avec les téléchargements,
+    /// pas sur la fiche d'un titre qui n'y est pour rien.
+    static FrameworkElement? TrackerErrorNote()
+    {
+        if (TrackerModel.Shared.Error is not { } e) return null;
+        var close = K.Plain(Icons.Make(Icons.Close, 11, Theme.Secondary), () => TrackerModel.Shared.Error = null).Tip("Masquer");
+        return K.H(10, FicheUi.Warning($"Téléchargements : {e}"), close);
+    }
 
     /// Bibliothèque vide : où mettre ses films, et les raccourcis vers les réglages.
     public static FrameworkElement EmptyLibrary(MediaKind? kind, bool compact = false)

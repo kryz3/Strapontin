@@ -352,8 +352,10 @@ static partial class KCards
         m.Items.Add(Item("Lire", () => Playback.Play(item, null, false)));
         if (item.InProgress) m.Items.Add(Item("Reprendre", () => Playback.Play(item, null, true)));
         m.Items.Add(new MenuFlyoutSeparator());
-        m.Items.Add(Item(item.AllWatched ? "Marquer comme non vu" : "Marquer comme vu",
-            () => LibraryStore.Shared.SetWatched(item.Files.Select(f => f.Path), !item.AllWatched)));
+        // une série se marque par épisode ou par saison (sur sa fiche), pas en bloc
+        if (item.Kind != MediaKind.Tv)
+            m.Items.Add(Item(item.AllWatched ? "Marquer comme non vu" : "Marquer comme vu",
+                () => LibraryStore.Shared.SetWatched(item.Files.Select(f => f.Path), !item.AllWatched)));
         if (item.Files.FirstOrDefault() is { } first) m.Items.Add(Item("Afficher dans l'Explorateur", () => Shell.Reveal(first.Path)));
         m.Items.Add(new MenuFlyoutSeparator());
         m.Items.Add(Item("Supprimer…", () => _ = Shell.ConfirmDelete(anchor.XamlRoot, DeleteRequest.Item(item)), true));

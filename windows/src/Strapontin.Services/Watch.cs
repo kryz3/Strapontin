@@ -68,6 +68,27 @@ public static class Watch
     // MARK: lire avec la meilleure source
 
     /// Fichier si on l'a, sinon streaming ; false : il faut le télécharger (la fiche le propose).
+    /// Une saison entière (épisodes déjà sortis) vue ou pas vue : « vu » se marque par épisode ou par saison, jamais
+    /// pour toute une série.
+    public static void SetSeasonWatched(int tmdbId, int season, IEnumerable<int> episodes, bool watched)
+    {
+        foreach (var e in episodes) SetWatched(new TitleKey(MediaKind.Tv, tmdbId, new EpisodeKey(season, e)), watched);
+    }
+
+    /// Les épisodes vus d'une série, toutes sources : une seule lecture pour toute la fiche (onglets de saison, compteurs).
+    public static HashSet<EpisodeKey> WatchedEpisodes(int tmdbId)
+    {
+        var mk = new TitleKey(MediaKind.Tv, tmdbId).MediaKey;
+        var output = new HashSet<EpisodeKey>();
+        foreach (var f in LibraryStore.Shared.Files)
+            if (f.MediaKey == mk && f.Watched && f.Season is { } s && f.Episode is { } e) output.Add(new EpisodeKey(s, e));
+        var prefix = "stream:" + mk + ":";
+        foreach (var (k, p) in IPTVStore.Shared.Progress)
+            if (k.StartsWith(prefix, StringComparison.Ordinal) && p.Length >= 2 && p[1] > 0 && p[0] >= p[1] * 0.95
+                && TitleFromStreamKey(k)?.Episode is { } ep) output.Add(ep);
+        return output;
+    }
+
     public static async Task<bool> PlayBest(TitleKey k, string title, int? year)
     {
         if (Files(k).FirstOrDefault() is { } f && LibraryStore.Shared.Items.FirstOrDefault(i => i.Files.Any(x => x.Path == f.Path)) is { } item)
@@ -121,6 +142,26 @@ public static class ContinueWatching
 
     public static event Action? Changed;
 
+    /// Séries dont on a déjà lancé le chargement (épisodes TMDb, streaming) pour « À suivre » : une fois par lancement.
+    static readonly HashSet<int> Warmed = [];
+
+    /// Au lancement, rien n'est chargé sur une série qu'on n'a pas rouverte : sans ses épisodes, impossible de savoir
+    /// lequel suit. On les charge en arrière-plan, une fois, puis la rangée se recalcule.
+    static void Warm(int id, int season, string title, int? year)
+    {
+        if (!Warmed.Add(id)) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await SeriesModel.Of(id).LoadAround(season);
+                await SeriesStreams.Of(id).Load(id, [title], year);
+            }
+            catch (Exception) { }
+            UiThread.Post(() => Changed?.Invoke());
+        });
+    }
+
     public static List<ContinueEntry> Entries(MediaKind? kind)
     {
         var lib = LibraryStore.Shared;
@@ -163,7 +204,8 @@ public static class ContinueWatching
                     watch[e] = WatchMerge.Latest(watch.GetValueOrDefault(e), sp)!;
                 }
                 if (watch.Count == 0) continue;
-                var last = watch.Values.Max(w => w.Date);
+                var lastSeen = watch.MaxBy(kv => kv.Value.Date);
+                var last = lastSeen.Value.Date;
                 if (last <= hidden.GetValueOrDefault(mk)) continue;
                 var series = SeriesModel.Of(p.Id);
                 var known = series.Episodes.SelectMany(kv => kv.Value.Keys.Select(e => new EpisodeKey(kv.Key, e))).ToList();
@@ -171,6 +213,8 @@ public static class ContinueWatching
                 var streamURLs = new Dictionary<EpisodeKey, string>();
                 if (streams.Ref is { } r)
                     foreach (var e in iptv.Episodes.GetValueOrDefault(r.Id) ?? []) streamURLs[new EpisodeKey(e.Season, e.Episode)] = e.Url;
+                if (!series.Episodes.ContainsKey(lastSeen.Key.Season) || streams.Ref == null)
+                    Warm(p.Id, lastSeen.Key.Season, info.Title, info.Year);
                 if (CrossSource.UpNext(watch, known, CrossSource.Sources(files, streamURLs)) is not { } up) continue;
                 var pt = watch.GetValueOrDefault(up.Key);
                 outp.Add(new ContinueEntry(new TitleKey(MediaKind.Tv, p.Id, up.Key), info.Title, info.Year,

@@ -341,8 +341,8 @@ sealed class MissingEpisodeAction : UserControl
 }
 
 /// Panneau « Épisodes » du lecteur : toute la saison par-dessus la vidéo (qui continue derrière), avec image, numéro,
-/// titre, durée, résumé, progression et disponibilité de chaque épisode. Clic : lire tout de suite s'il est là,
-/// sinon lancer le téléchargement (l'état change aussitôt).
+/// titre, durée, résumé, progression et disponibilité de chaque épisode. Clic : lire tout de suite s'il est là ;
+/// un épisode seulement téléchargeable a son bouton « Télécharger » explicite.
 sealed class EpisodesPanel : UserControl
 {
     readonly PlayerSession s;
@@ -464,11 +464,13 @@ sealed class EpisodesPanel : UserControl
         {
             if (file != null) { if (!isCurrent) s.PlayEpisode(file); else s.ToggleEpisodes(); }
             else if (stream != null) { if (!isCurrent) s.PlayStreamEpisode(new EpisodeKey(shown, n)); else s.ToggleEpisodes(); }
-            else if (status is EpisodeStatus.Available) series.DownloadEpisode(shown, n);
+            // un épisode seulement téléchargeable ne se lance pas d'un clic sur la ligne : bouton « Télécharger » explicite
         });
         button.AllowFocusOnInteraction = false;
         button.HorizontalAlignment = HorizontalAlignment.Stretch;   // toute la largeur du panneau, même texte court
-        button.IsEnabled = file != null || stream != null || status is EpisodeStatus.Available;
+        var downloadable = file == null && stream == null && status is EpisodeStatus.Available;
+        // téléchargeable : la ligne reste nette (son bouton agit), un clic dessus ne fait rien
+        button.IsEnabled = file != null || stream != null || downloadable;
         // clic droit : lire depuis une source précise
         var titleText = series.Media?.Title ?? "";
         var sources = Sources.Now(key, [titleText], series.Media?.Year);
@@ -484,7 +486,17 @@ sealed class EpisodesPanel : UserControl
             }
             button.ContextFlyout = menu;
         }
-        return button;
+        if (!downloadable) return button;
+        var dl = K.Plain(K.Box(K.Label("Télécharger", Icons.Download, 11, FontWeights.SemiBold, Theme.AccentTextBrush), Theme.White(0.14), 100,
+                               new Thickness(10, 5, 10, 5)), () => series.DownloadEpisode(shown, n)).Tip("Télécharger la meilleure version de cet épisode");
+        dl.AllowFocusOnInteraction = false;
+        dl.HorizontalAlignment = HorizontalAlignment.Right;
+        dl.VerticalAlignment = VerticalAlignment.Bottom;
+        dl.Margin = new Thickness(10);
+        var g = new Grid();
+        g.Children.Add(button);
+        g.Children.Add(dl);
+        return g;
     }
 
     UIElement StateLine(EpisodeStatus status, MediaFile? file)
@@ -498,7 +510,7 @@ sealed class EpisodesPanel : UserControl
             EpisodeStatus.Sending => ("Envoi…", Icons.Download, Theme.AccentTextBrush),
             EpisodeStatus.Downloading d => ($"{d.Phase.Label()} · {(int)(d.Progress * 100)} %", Icons.Download, Theme.AccentTextBrush),
             EpisodeStatus.Arriving => ("Arrive dans la bibliothèque…", Icons.Download, Theme.AccentTextBrush),
-            EpisodeStatus.Available a => ($"Télécharger · {a.Count} version{(a.Count > 1 ? "s" : "")}", Icons.Download, Theme.AccentTextBrush),
+            EpisodeStatus.Available a => ($"{a.Count} version{(a.Count > 1 ? "s" : "")} à télécharger", Icons.Download, Theme.Secondary),
             EpisodeStatus.InSeasonPack => ("Seulement en saison complète", Icons.Box, Theme.Secondary),
             EpisodeStatus.Upcoming => ("Pas encore diffusé", Icons.Calendar, Theme.Secondary),
             EpisodeStatus.Unavailable => (tracker.Configured ? "Rien sur l'indexeur" : "Pas dans la bibliothèque", Icons.Minus, Theme.Secondary),

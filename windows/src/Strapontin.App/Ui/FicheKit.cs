@@ -180,6 +180,20 @@ static class FicheUi
     }
 
     /// Pilule de progression à la place de « Télécharger » (null : pas encore de pourcentage, envoi en cours).
+    /// « Catalogue en chargement… » tant que l'index des films et séries IPTV n'est pas chargé :
+    /// le bouton de lecture en streaming peut encore apparaître, on le dit plutôt que de laisser un trou.
+    public static FrameworkElement? CatalogLoadingPill()
+    {
+        var store = IPTVStore.Shared;
+        if (!store.Configured || store.VodLookup.Count > 0) return null;
+        return new Border
+        {
+            Child = K.H(8, K.Spinner(14), K.Text("Catalogue en chargement…", 13, FontWeights.Medium, Theme.White(0.75))),
+            Padding = new Thickness(14, 8, 14, 8), CornerRadius = new CornerRadius(100), Background = Theme.White(0.1),
+            VerticalAlignment = VerticalAlignment.Center,
+        }.Tip("Le catalogue des films et séries en streaming se charge : le bouton de lecture apparaîtra s'il y a ce titre.");
+    }
+
     public static Border DownloadPill(double? progress, string label)
     {
         UIElement spinner = progress is { } p

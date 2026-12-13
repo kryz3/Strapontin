@@ -91,6 +91,9 @@ public sealed class SeriesModel : Observable
 
     void Changed() => Raise(string.Empty);
 
+    /// Redessine la fiche (un choix d'affichage a changé, pas les données).
+    public void Touch() => Changed();
+
     // MARK: chargement (hors de la tâche de la vue : quitter la page ne doit pas afficher « injoignable »)
 
     public async Task Load()
@@ -143,6 +146,14 @@ public sealed class SeriesModel : Observable
         await LoadEpisodes(after);
         if (tmdbSeasons.FirstOrDefault(s => s > after) is var n and > 0 && after > 0) await LoadEpisodes(n);
     });
+
+    /// Les épisodes de cette saison et de la suivante (« À suivre » au lancement).
+    public async Task LoadAround(int season)
+    {
+        await Load();
+        await LoadEpisodes(season);
+        if (tmdbSeasons.FirstOrDefault(s => s > season) is var n and > 0 && season > 0) await LoadEpisodes(n);
+    }
 
     public void ReloadEpisodes(int season) => _ = LoadEpisodes(season);
 

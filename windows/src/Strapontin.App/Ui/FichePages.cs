@@ -172,8 +172,10 @@ static partial class Pages
             var menu = new MenuFlyout();
             if (item.ResumeTarget != null) menu.Items.Add(KCards.Item("Lire depuis le début", () => Playback.Play(item, null, false)));
             if (item.Media is { } mm) menu.Items.Add(FicheUi.TitleChoiceMenu(mm.Key, mm.Kind));
-            menu.Items.Add(KCards.Item(item.AllWatched ? "Marquer comme non vu" : "Marquer comme vu",
-                () => store.SetWatched(item.Files.Select(x => x.Path), !item.AllWatched)));
+            // une série se marque par épisode ou par saison (sur sa fiche), pas en bloc
+            if (item.Kind != MediaKind.Tv)
+                menu.Items.Add(KCards.Item(item.AllWatched ? "Marquer comme non vu" : "Marquer comme vu",
+                    () => store.SetWatched(item.Files.Select(x => x.Path), !item.AllWatched)));
             if (item.Media is { } m2 && tracker.Configured)
             {
                 menu.Items.Add(new MenuFlyoutSeparator());
