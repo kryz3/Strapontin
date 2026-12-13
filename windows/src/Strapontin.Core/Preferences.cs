@@ -94,6 +94,14 @@ public static class StreamRank
         _ => ChannelQuality.Uhd,
     };
 
+    /// Rang d'une version sans mention de langue mais marquée d'un pays non francophone ; null sinon.
+    internal static double? ForeignRank(string name, int count)
+    {
+        if (IPTVCountry.PrefixCountry(name) is not { } c) return null;
+        if (c is "FR" or "BE" or "CH" or "LU" or "MC" or "CA") return null;
+        return c is "EN" or "US" or "GB" or "AU" or "IE" or "NZ" ? count : count + 0.5;
+    }
+
     public static List<T> Order<T>(IEnumerable<T> items, Func<T, string> name, Func<T, string> label, LanguagePref language,
                                    QualityChoice quality, string? pinned = null)
     {
@@ -105,7 +113,8 @@ public static class StreamRank
             var pin = pinned != null && label(x) == pinned ? 0 : 1;
             // sans mention, une version française du catalogue : comptée comme VF, après les versions étiquetées
             var li = LanguageOf(n) is { } rl && langs.IndexOf(rl) is >= 0 and var idx ? (double?)idx : null;
-            var lr = li ?? (language == LanguagePref.VF ? 1.5 : langs.Count - 0.5);
+            // une version d'un autre pays (« IT| », « 🇩🇪 ») : en dernier, l'anglais avant les autres langues
+            var lr = li ?? ForeignRank(n, langs.Count) ?? (language == LanguagePref.VF ? 1.5 : langs.Count - 0.5);
             var q = ChannelName.Parse(n).Quality;
             var qs = q == t ? 0 : (q > t ? 1 : 2 + ((int)t - (int)q));
             return (pin, lr, qs, i);

@@ -134,14 +134,27 @@ public class PlaybackTests
     }
 
     [Fact]
-    public void UnknownCreditsNeverCutTheEpisode()
+    /// Générique non repéré (streaming) : 10 s de compte à partir de 30 s avant la fin, puis on enchaîne.
+    public void UnknownCreditsChainAfterTenSeconds()
+    {
+        Assert.Equal(2670, EndCard.Start(Hour, null));
+        var c = new EndCard();
+        Assert.Null(Play(c, 2660, 2669.5, null));
+        Assert.False(c.Visible);
+        Assert.Null(Play(c, 2670, 2670, null));
+        Assert.True(c.Visible);
+        Assert.Equal(10, c.SecondsLeft);
+        Assert.Equal(2680, Play(c, 2670.5, 2699.5, null));
+    }
+
+    [Fact]
+    public void UnknownCreditsCanStillBeWatched()
     {
         var c = new EndCard();
-        Assert.Null(Play(c, 2660, 2699.5, null));
-        Assert.True(c.Visible);
-        Assert.Equal(1, c.SecondsLeft);
-        Assert.Equal(EndCard.AtEnd.PlayNext, c.ReachedEnd(N.Ready, true));
-        Assert.Equal(2670, EndCard.Start(Hour, null));
+        _ = Play(c, 2670, 2673, null);
+        c.Dismiss();
+        Assert.Null(Play(c, 2673.5, 2699.5, null));
+        Assert.Equal(EndCard.AtEnd.Stay, c.ReachedEnd(N.Ready, true));
     }
 
     [Fact]

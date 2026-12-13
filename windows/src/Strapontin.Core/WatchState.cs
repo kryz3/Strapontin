@@ -94,6 +94,13 @@ public static class CrossSource
         if (last.Value.InProgress) return (last.Key, last.Value.Position);
         // à peine commencé (enchaîné automatiquement, puis fermé) : c'est encore celui-là
         if (!last.Value.Watched) return (last.Key, 0);
+        // rien de chargé sur la série (lancement : ni épisodes TMDb ni streaming) : l'épisode d'après dans la saison,
+        // plutôt que de faire disparaître la série d'« À suivre » ; la vraie réponse remplace la supposition au chargement
+        if (!known.Any() && sources.Count == 0)
+        {
+            var guess = new EpisodeKey(last.Key.Season, last.Key.Episode + 1);
+            return watch.TryGetValue(guess, out var g) && g.Watched ? null : (guess, 0);
+        }
         if (Next(last.Key, known, sources) is not { } n) return null;
         if (watch.TryGetValue(n.Key, out var p) && p.Watched) return null;
         return (n.Key, 0);

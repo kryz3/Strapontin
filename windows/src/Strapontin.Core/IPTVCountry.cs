@@ -81,6 +81,23 @@ public static class IPTVCountry
         return null;
     }
 
+    /// Le pays en tête d'un nom de version (« IT| Titre », « EN - Titre », drapeau) ; « EN » pour l'anglais.
+    public static string? PrefixCountry(string name)
+    {
+        var t = name.Trim();
+        var i = t.IndexOfAny(['|', ':']);
+        if (i >= 0 && i <= 5)
+        {
+            var head = FoldUp(t[..i].Trim(' ', '[', '('));
+            if (head is "EN" or "ENG") return "EN";
+            // « SW| », « GE| » : les fournisseurs ont leurs propres codes, tous comptent comme un pays
+            if (head.Length is >= 2 and <= 3 && head.All(char.IsLetter) && !Noise.Contains(head))
+                return Code(head, true) ?? head;
+        }
+        if (StripPrefix(t).Country is { } c) return c;
+        return FlagCode(t);
+    }
+
     static string? FlagCode(string s)
     {
         var runes = s.EnumerateRunes().ToList();

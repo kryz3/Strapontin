@@ -308,4 +308,18 @@ public abstract record TrackChoice
 
 /// Pistes choisies pour une série, retenues d'une séance à l'autre (VO sous-titrée, VF…).
 /// `Subtitle` null : sous-titres désactivés.
-public sealed record RememberedTracks(TrackTraits? Audio, TrackTraits? Subtitle);
+/// `SubtitleOff` : sous-titres désactivés à la main. Sans piste ni ce choix, la langue des préférences décide (les
+/// choix enregistrés avant ce champ ne coupent plus les sous-titres).
+public sealed record RememberedTracks(TrackTraits? Audio, TrackTraits? Subtitle, bool? SubtitleOff = null)
+{
+    /// Ce qu'on retient après un changement dans le panneau : `selected`, la piste de sous-titres affichée ;
+    /// `subtitleAction`, le changement portait sur les sous-titres (sinon le choix de sous-titres d'avant reste).
+    public static RememberedTracks Remembering(TrackTraits? audio, TrackTraits? selected, bool subtitleAction, RememberedTracks? previous)
+    {
+        if (!subtitleAction) return new(audio, previous?.Subtitle, previous?.SubtitleOff);
+        if (selected is { } s)
+            // sous-titre externe (en ligne, fichier ajouté) : rien à retrouver dans l'épisode suivant
+            return s.External ? new(audio, previous?.Subtitle, false) : new(audio, s, false);
+        return new(audio, null, true);
+    }
+}

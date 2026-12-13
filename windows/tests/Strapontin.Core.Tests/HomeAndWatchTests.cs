@@ -235,6 +235,20 @@ public class WatchStateTests
         Assert.Equal(K(1, 5), c?.Key);
         Assert.Equal(0, c?.Resume);
     }
+
+    /// Cas réel (9 déc.) : S7E8 vu en streaming, puis relance de l'app ; rien n'est encore chargé sur la série.
+    [Fact]
+    public void UpNextBeforeAnythingIsLoaded()
+    {
+        var watch = Enumerable.Range(1, 8).ToDictionary(e => K(7, e), e => P(0, e, true));
+        var none = new Dictionary<EpisodeKey, CrossSource.Source>();
+        var guess = CrossSource.UpNext(watch, [], none);
+        Assert.Equal(K(7, 9), guess?.Key);
+        Assert.Equal(0, guess?.Resume);
+        var known = Enumerable.Range(1, 8).Select(e => K(7, e)).Append(K(8, 1)).ToList();
+        Assert.Equal(K(8, 1), CrossSource.UpNext(watch, known, none)?.Key);
+        Assert.Null(CrossSource.UpNext(watch, Enumerable.Range(1, 8).Select(e => K(7, e)).ToList(), none));
+    }
 }
 
 /// Cas relevés par l'audit du modèle : numérotation, spéciaux, homonymes, années.

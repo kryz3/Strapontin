@@ -195,7 +195,9 @@ public sealed class EndCard
             double? scene = credits is { } c && d - c.End > 2 ? c.End : null;
             SceneAfter = scene is { } sc && t < sc - 1 ? sc : null;
             Compact = scene is { } sc2 && t >= sc2 - 0.5;
-            var cut = certain && scene == null && credits != null;
+            // générique repéré et seul jusqu'à la fin : coupé après 10 s. Pas de générique repéré (streaming) : pareil,
+            // 10 s à partir de 30 s avant la fin (au plus 20 s perdues ; « Regarder le générique » reste possible)
+            var cut = (certain && scene == null && credits != null) || credits == null;
 
             Visible = next != NextKind.None && (!Dismissed || (Ended && next == NextKind.Ready));
             if (!Visible || next != NextKind.Ready || !autoplay || Dismissed || Ended || anchor is not { } a)

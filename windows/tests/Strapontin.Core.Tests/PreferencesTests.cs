@@ -75,6 +75,19 @@ public class PreferencesTests
     }
 
     [Fact]
+    public void StreamOrderCountryPrefix()
+    {
+        string[] names = ["IT| How I Met Your Mother", "SW| How I Met Your Mother", "FR| How I Met Your Mother",
+                          "AR| How I Met Your Mother", "EN| How I Met Your Mother"];
+        List<string> Order(LanguagePref l) => StreamRank.Order(names, x => x, x => x, l, QualityChoice.FullHD);
+        Assert.Equal("FR| How I Met Your Mother", Order(LanguagePref.VF)[0]);
+        Assert.Equal("EN| How I Met Your Mother", Order(LanguagePref.VF)[1]);   // l'anglais avant les autres langues
+        Assert.Equal("AR| How I Met Your Mother", Order(LanguagePref.VOSTFR)[^1]);
+        string[] labels = ["Streaming · 🇮🇹", "Streaming · 🇫🇷"];
+        Assert.Equal("Streaming · 🇫🇷", StreamRank.Order(labels, x => x, x => x, LanguagePref.VF, QualityChoice.FullHD)[0]);
+    }
+
+    [Fact]
     public void StreamOrderLanguageThenQuality()
     {
         string[] names = ["FR| Film 4K VOSTFR", "FR| Film FHD MULTI", "FR| Film HD VF", "FR| Film FHD VOSTFR", "FR| Film 4K MULTI"];
