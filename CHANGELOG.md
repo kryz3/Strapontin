@@ -5,6 +5,27 @@ La section d'une version sert de notes à sa release GitHub.
 
 ## [Non publié]
 
+## [0.1.7] - 2026-12-13
+
+- **Plusieurs sources de téléchargement** : toutes interrogées ensemble, les autres prennent le relais quand l'une
+  est en panne (délai de 25 s par source). L'indexeur d'avant devient la source principale.
+- **Sources « site »** : un site public s'ajoute d'après sa définition Prowlarr / Jackett, lue dans l'app (sans
+  installer Jackett ni Prowlarr), pages HTML ou API JSON ; liste des sites publics à choisir dans les Réglages.
+  Films cherchés aussi par leur titre français.
+- **Réglages des sources** en lignes compactes, avec la raison d'une panne sous le nom de la source, et un journal
+  des recherches (`~/Library/Logs/Strapontin/recherches.log`) : ce que chaque source a répondu, et en combien de temps.
+- **Versions plus claires** : la langue toujours indiquée, avec la source ; vraies pistes audio et sous-titres lues
+  dans le début du fichier, alerte si la langue voulue manque ; versions hors préférences à part.
+- **Sous-titres en ligne** : on choisit la langue, le meilleur est chargé d'un clic et calé (vitesse et décalage
+  réglés tout seuls, calage sur une réplique entendue) ; retenus par film ou série pour l'épisode suivant ; compte
+  OpenSubtitles et quota visibles.
+- **Fiche de série plus claire** : barre de saison (épisodes vus, « Marquer la saison comme vue », « Télécharger la
+  saison »), une seule action par épisode, trait de lecture distinct du téléchargement.
+- **Streaming** : la version française d'abord, version anglaise repérable, épisodes cherchés dans toutes les
+  versions de la série, « Catalogue en chargement… » plutôt que « Non vérifié ».
+- **Lecteur** : notifications empilées, panneau audio et sous-titres sous son bouton, compte à rebours de 10 s en fin
+  d'épisode sans générique repéré ; À suivre garde les séries regardées en streaming après une relance.
+
 ## [0.1.6] - 2026-11-28
 
 - **Accueil personnalisé** : nouveaux épisodes de tes séries, « Parce que tu as regardé… », « Tes genres »,

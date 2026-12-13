@@ -75,8 +75,8 @@ documentation are in French.*
   fichier. Rendu `gpu-next` (Vulkan / MoltenVK), profil `high-quality`, mise à l'échelle `ewa_lanczossharp`.
 - Pistes audio et sous-titres (les `.srt` à côté du fichier sont chargés), passthrough vers un ampli
   (TrueHD/Atmos, DTS-HD), reprise là où tu t'étais arrêté.
-- **Sous-titres en ligne** (OpenSubtitles.com) : recherche par film ou épisode, dans tes langues, en un clic depuis
-  le lecteur, sans rien configurer ; ou un fichier `.srt` à ajouter.
+- **Sous-titres en ligne** (OpenSubtitles.com) : le meilleur dans la langue choisie, en un clic depuis le lecteur,
+  sans rien configurer, calé tout seul (vitesse, décalage) et retenu pour l'épisode suivant ; ou un fichier `.srt`.
 - **Épisode suivant** dès le générique de fin, sans jamais couper une scène après le générique.
 - **Passer l'intro / le récap** : chapitres du fichier, sinon comparaison du son des épisodes d'une même saison,
   calculée sur ton Mac.
@@ -86,9 +86,11 @@ documentation are in French.*
 **Téléchargements** (facultatif)
 - Moteur intégré (Transmission, sans fenêtre) ou qBittorrent. Un `.torrent` ou un lien magnet glissé sur la
   fenêtre est rattaché à sa fiche ; la progression s'affiche directement sur l'affiche.
-- Recherche sur un **indexeur Torznab** de ton choix (Jackett, Prowlarr ou un indexeur qui expose l'API) :
-  versions classées sur la fiche, téléchargement d'un épisode, d'une saison ou des épisodes manquants,
-  suivi automatique des films et séries.
+- Recherche sur **plusieurs sources à la fois** : indexeurs Torznab de ton choix (Jackett, Prowlarr ou un indexeur
+  qui expose l'API) et sites publics ajoutés d'après leur définition Prowlarr / Jackett, lue dans l'app (sans
+  installer Jackett ni Prowlarr). Si une source est en panne, les autres prennent le relais ; un journal dit ce que
+  chacune a répondu. Versions classées sur la fiche (langue et pistes indiquées), téléchargement d'un épisode,
+  d'une saison ou des épisodes manquants, suivi automatique des films et séries.
 
 **Mises à jour** intégrées (Sparkle 2) : chaque version est vérifiée par une signature EdDSA avant d'être installée.
 
@@ -118,7 +120,7 @@ Toutes les clés se saisissent dans les Réglages, ou dans un fichier `.env` si 
 | Clé TMDb | Réglages › Fiches | fournie avec les versions publiées ; la tienne passe avant ([clé gratuite](https://www.themoviedb.org/settings/api)) |
 | Clé OMDb | Réglages › Fiches | facultative, pour la note IMDb |
 | Moteur de téléchargement | Réglages › Téléchargements | intégré, ou qBittorrent |
-| Indexeur Torznab | Réglages › Indexeur | adresse complète de l'API, clé API, catégories ; ou `INDEXER_URL` / `INDEXER_API_KEY` dans `.env` pour ta propre copie |
+| Sources (indexeurs, sites) | Réglages › Indexeur | plusieurs sources dans l'ordre de secours : indexeur Torznab (adresse de l'API, clé, catégories) ou site public (« Ajouter un site public… ») ; ou `INDEXER_URL` / `INDEXER_API_KEY` dans `.env` pour ta propre copie |
 | Mises à jour | Réglages › Bibliothèque, ou menu Strapontin | recherche automatique, ou à la demande |
 
 Les clés restent sur ton Mac (la clé de l'indexeur dans un fichier lisible par toi seul).
