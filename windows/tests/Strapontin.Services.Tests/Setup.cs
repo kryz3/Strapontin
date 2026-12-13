@@ -1,6 +1,9 @@
 using System.Runtime.CompilerServices;
 using Strapontin.Core;
 
+// Les modèles partagés (bibliothèque, réglages) ne sont pas faits pour plusieurs fils : les classes de test passent l'une après l'autre.
+[assembly: Xunit.CollectionBehavior(DisableTestParallelization = true)]
+
 namespace Strapontin.Services.Tests;
 
 /// Un dossier de données jetable, avant le premier accès aux modèles partagés (bibliothèque, réglages…).
