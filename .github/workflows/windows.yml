@@ -115,7 +115,9 @@ jobs:
             $env:OPENSUBTITLES_API_KEY_X = [Convert]::ToBase64String($k)
           }
           Remove-Item Env:OPENSUBTITLES_API_KEY
-          $ver = if ($env:STRAPONTIN_VERSION) { @("-p:Version=$env:STRAPONTIN_VERSION") } else { @() }
+          # tableau construit à part : un « if » renverrait la chaîne seule, que @ver découperait lettre par lettre
+          $ver = @()
+          if ($env:STRAPONTIN_VERSION) { $ver += "-p:Version=$env:STRAPONTIN_VERSION" }
           dotnet publish src/Strapontin.App -c Release -r win-x64 -p:Platform=x64 --self-contained -o dist/Strapontin @ver
           Copy-Item third_party/mpv/libmpv-2.dll dist/Strapontin/
           New-Item -ItemType Directory -Force dist/Strapontin/engine | Out-Null
