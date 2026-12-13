@@ -162,20 +162,21 @@ public sealed partial class PlayerSession
 
     public void Select(Track? track, string type)
     {
+        if (type == "sub" && track?.Traits.External != true) ForgetOnlineSubtitles();
         Player.Select(track, type);
-        UiThread.After(TimeSpan.FromSeconds(0.2), () => { RefreshTracks(); RememberTracks(); });
+        UiThread.After(TimeSpan.FromSeconds(0.2), () => { RefreshTracks(); RememberTracks(type == "sub"); });
     }
 
     /// Le choix de pistes est retenu pour le titre (une série : tous ses épisodes), quelle que soit la source ;
     /// il revient à la prochaine lecture, même un autre jour.
-    async void RememberTracks()
+    async void RememberTracks(bool subtitleAction)
     {
         if (CurrentTitle?.MediaKey is not { } key) return;
         var tracks = await Player.Tracks();
         await UiThread.Switch();
         if (!tracks.Any(t => t.Type == "audio")) return;
         TrackTraits? Selected(string type) => tracks.FirstOrDefault(t => t.Type == type && t.Selected)?.Traits;
-        SeriesTracks.Set(key, new RememberedTracks(Selected("audio"), Selected("sub")));
+        SeriesTracks.Set(key, RememberedTracks.Remembering(Selected("audio"), Selected("sub"), subtitleAction, SeriesTracks.Get(key)));
     }
 
     public async void ToggleInfo()
@@ -194,7 +195,7 @@ public sealed partial class PlayerSession
     public void Cycle(string what)
     {
         Player.Command("cycle", what);
-        UiThread.After(TimeSpan.FromSeconds(0.2), () => { RefreshTracks(); RememberTracks(); });
+        UiThread.After(TimeSpan.FromSeconds(0.2), () => { RefreshTracks(); RememberTracks(what is "sid" or "sub"); });
     }
 
     /// Raccourcis clavier du lecteur ; false si la touche ne nous concerne pas.
@@ -239,6 +240,10 @@ public sealed partial class PlayerSession
             case 'n': if (shift) PlayPrevious(); else PlayNext(); break;
             case 'e': ToggleEpisodes(); break;
             case 'p' when shift: ToggleMini(); break;
+            // sous-titres : C / Maj+C calage sur la réplique entendue, Z / X décalage (Maj : 1 s)
+            case 'c' when !IsLive: StepSubtitle(shift ? -1 : 1); break;
+            case 'z' when !IsLive: NudgeSubDelay(shift ? -1 : -0.1); break;
+            case 'x' when !IsLive: NudgeSubDelay(shift ? 1 : 0.1); break;
             case 'a': Cycle("audio"); break;
             case 's': Cycle("sub"); break;
             case 'i': ToggleInfo(); break;
@@ -277,7 +282,7 @@ public sealed partial class PlayerSession
             case "generique": DismissNext(); break;
             case "aid" or "sid":   // comme un choix dans le panneau Audio et sous-titres
                 Player.Set(p[0], value);
-                UiThread.After(TimeSpan.FromSeconds(0.3), () => { RefreshTracks(); RememberTracks(); });
+                UiThread.After(TimeSpan.FromSeconds(0.3), () => { RefreshTracks(); RememberTracks(p[0] == "sid"); });
                 break;
             case "survol":
                 Model.ForcedHover = D(value);

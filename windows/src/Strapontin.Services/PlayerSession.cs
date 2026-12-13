@@ -67,7 +67,8 @@ public sealed partial class PlayerSession
     Upcoming upcoming = new Upcoming.Nothing();
     DateTime lastLookup = DateTime.MinValue;
     /// Pistes choisies, à retrouver par langue dans le fichier suivant.
-    (TrackTraits? Audio, TrackTraits? Subtitle)? carriedTracks;
+    /// Pistes de l'épisode qu'on quitte, à retrouver dans le suivant. `SubtitleOff` : aucun sous-titre n'était affiché.
+    (TrackTraits? Audio, TrackTraits? Subtitle, bool SubtitleOff)? carriedTracks;
     ThumbnailEngine? thumbnails;
     double? hoverTime;
     bool hoverPending;
@@ -152,6 +153,8 @@ public sealed partial class PlayerSession
         Model.Versions = [];
         Model.CurrentVersion = null;
         Model.OnlineSubs = new OnlineSubs.Idle();
+        Model.LoadedOnlineSub = null;
+        ResetSubtitleSync();
         if (item.Live == null) _ = LoadVersions();
         StartThumbnails(item.Path);
         var file = CurrentFile;
@@ -307,8 +310,13 @@ public sealed partial class PlayerSession
     void CarryTracks(List<Track> tracks)
     {
         TrackTraits? Selected(string type) => tracks.FirstOrDefault(t => t.Type == type && t.Selected)?.Traits;
-        if (tracks.Any(t => t.Type == "audio")) carriedTracks = (Selected("audio"), Selected("sub"));
+        if (tracks.Any(t => t.Type == "audio")) carriedTracks = Carried(Selected("audio"), Selected("sub"));
     }
+
+    /// Un sous-titre externe n'existe pas dans l'épisode suivant : ce n'est pas « aucun » (les sous-titres en ligne de
+    /// la série y sont redemandés, voir RestoreOnlineSubtitles).
+    static (TrackTraits?, TrackTraits?, bool) Carried(TrackTraits? audio, TrackTraits? sub) =>
+        sub is { External: true } ? (audio, null, false) : (audio, sub, sub == null);
 
     // MARK: - Intro, générique, épisode suivant
 
@@ -349,9 +357,10 @@ public sealed partial class PlayerSession
         else if (seriesKey != null && SeriesTracks.Get(seriesKey) is { } saved && tracks.Any(t => t.Type == "audio"))
         {
             // pistes retenues pour cette série lors d'une séance précédente
-            Apply((saved.Audio, saved.Subtitle), tracks);
+            Apply((saved.Audio, saved.Subtitle, saved.SubtitleOff == true), tracks);
         }
         RefreshTracks();
+        if (index < queue.Count && queue[index].Live == null) RestoreOnlineSubtitles(tracks);
         var (chapters, duration) = await Player.Chapters();
         await UiThread.Switch();
         if (closing || index >= queue.Count || queue[index].Path != path) return;
@@ -361,11 +370,13 @@ public sealed partial class PlayerSession
         Refresh();
     }
 
-    void Apply((TrackTraits? Audio, TrackTraits? Subtitle) wanted, List<Track> tracks)
+    void Apply((TrackTraits? Audio, TrackTraits? Subtitle, bool SubtitleOff) wanted, List<Track> tracks)
     {
         IEnumerable<TrackTraits> Pool(string type) => tracks.Where(t => t.Type == type).Select(t => t.Traits);
         if (TrackChoice.Matching(wanted.Audio, Pool("audio"), subtitles: false) is TrackChoice.Track a)
             Player.Set("aid", a.Id.ToString(CultureInfo.InvariantCulture));
+        // ni piste retenue ni « Désactivés » : la langue des préférences choisit (slang), pistes de la vidéo comprises
+        if (wanted.Subtitle == null && !wanted.SubtitleOff) return;
         switch (TrackChoice.Matching(wanted.Subtitle, Pool("sub"), subtitles: true))
         {
             case TrackChoice.Track s: Player.Set("sid", s.Id.ToString(CultureInfo.InvariantCulture)); break;

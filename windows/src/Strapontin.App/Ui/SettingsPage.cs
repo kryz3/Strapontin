@@ -309,10 +309,53 @@ static class S
                         () => s.Hwdec, v => s.Hwdec = v),
                     Toggle("Mise à l'échelle haute qualité", () => s.HighQuality, v => s.HighQuality = v),
                     Toggle("Audio en passthrough vers l'ampli (TrueHD, DTS-HD…)", () => s.Passthrough, v => s.Passthrough = v))),
-            Section("Sous-titres en ligne", "Dans le lecteur, panneau Audio et sous-titres › « Chercher en ligne » : les sous-titres du film ou de l'épisode, quelle que soit la source. Clé gratuite : compte sur opensubtitles.com, puis « API consumers ». Sans compte, 5 téléchargements par jour.",
+            Section("Sous-titres en ligne", "Dans le lecteur, panneau Audio et sous-titres › « Chercher en ligne » : les sous-titres du film ou de l'épisode, quelle que soit la source. Clé gratuite : compte sur opensubtitles.com, puis « API consumers ». Sans compte, 5 téléchargements par jour ; avec un compte gratuit, 20. Les sous-titres déjà présents dans la vidéo passent avant, sans rien télécharger.",
                 Field("Langues cherchées", () => s.OnlineSubLangs, v => s.OnlineSubLangs = v, "fr,en", width: 160),
+                OpenSubtitlesAccountRow(),
                 Advanced(Field("Ta clé API OpenSubtitles", () => s.OpenSubtitlesKey, v => s.OpenSubtitlesKey = v,
                     Secrets.OpenSubtitlesKey.Length == 0 ? "à créer sur opensubtitles.com" : "facultative : une clé est fournie avec l'app", secret: true))));
+    }
+
+    /// Compte OpenSubtitles facultatif : 20 téléchargements par jour au lieu de 5. Le mot de passe est gardé dans un
+    /// fichier du dossier de l'app, jamais affiché.
+    static FrameworkElement OpenSubtitlesAccountRow()
+    {
+        var account = OpenSubtitlesAccount.Shared;
+        var user = new TextBox { Header = "Compte OpenSubtitles (facultatif)", PlaceholderText = "identifiant", Text = account.Username, Width = 300,
+                                 HorizontalAlignment = HorizontalAlignment.Left };
+        var password = new PasswordBox { Header = "Mot de passe", Width = 300, HorizontalAlignment = HorizontalAlignment.Left };
+        var busy = false;
+        var connect = new Button();
+        var forget = new Button { Content = "Oublier le compte" };
+        var spinner = K.Spinner(16);
+        var status = K.Text("", 12, null, Theme.Secondary, wrap: true);
+        var left = K.Text("", 12, null, Theme.Secondary, wrap: true);
+        void Refresh()
+        {
+            connect.Content = account.Connected ? "Se reconnecter" : "Se connecter";
+            connect.IsEnabled = !busy && user.Text.Trim().Length > 0 && (password.Password.Length > 0 || account.HasCredentials);
+            forget.Visibility = account.HasCredentials || account.Connected ? Visibility.Visible : Visibility.Collapsed;
+            spinner.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+            password.PlaceholderText = account.HasCredentials ? "enregistré" : "mot de passe du compte";
+            status.Text = account.Status ?? "";
+            status.Visibility = account.Status == null ? Visibility.Collapsed : Visibility.Visible;
+            left.Text = account.RemainingText ?? "";
+            left.Visibility = account.RemainingText == null ? Visibility.Collapsed : Visibility.Visible;
+        }
+        connect.Click += async (_, _) =>
+        {
+            busy = true; Refresh();
+            await account.Save(user.Text, password.Password);
+            password.Password = ""; busy = false; Refresh();
+        };
+        forget.Click += (_, _) => { account.Logout(); user.Text = ""; password.Password = ""; Refresh(); };
+        user.TextChanged += (_, _) => Refresh();
+        password.PasswordChanged += (_, _) => Refresh();
+        var box = K.V(6, user, password, K.H(10, connect, forget, spinner), status, left);
+        box.Watch(account, Refresh, nameof(OpenSubtitlesAccount.Connected), nameof(OpenSubtitlesAccount.Status),
+                  nameof(OpenSubtitlesAccount.Remaining), nameof(OpenSubtitlesAccount.Username));
+        Refresh();
+        return box;
     }
 
     // MARK: Téléchargements

@@ -66,6 +66,7 @@ sealed class TracksPanel : UserControl
         var list = new StackPanel { Spacing = 2 };
         if (allowNone) list.Children.Add(Row("Désactivés", !tracks.Any(t => t.Selected), () => s.Select(null, type)));
         foreach (var t in tracks) list.Children.Add(Row(t.Label, t.Selected, () => s.Select(t, type)));
+        if (type == "sub" && !live && tracks.Any(t => t.Selected)) SyncSection(list);
         if (tracks.Count == 0 && !allowNone) list.Children.Add(K.Text("Aucune piste", color: Theme.Secondary).Pad(10, 10));
         if (type == "sub" && !live)
         {
@@ -77,27 +78,103 @@ sealed class TracksPanel : UserControl
         return col;
     }
 
-    /// « Chercher en ligne » : les sous-titres du titre chez OpenSubtitles, langue préférée d'abord.
+    static TextBlock Small(string text) => K.Text(text, 11, color: Theme.Secondary, wrap: true);
+
+    /// Calage : décalage (− / +), vitesse si le sous-titre vient d'une vidéo à une autre cadence, calage sur les voix.
+    void SyncSection(StackPanel list)
+    {
+        var sync = m.SubSync ?? new SubSync(false);
+        list.Children.Add(K.Caps("Calage", 10, Theme.Secondary).Pad(10, 8, 10, 0));
+        var minus = K.Plain(Icons.Make(Icons.Minus, 12), () => s.NudgeSubDelay(-0.1)).Tip("Plus tôt de 0,1 s (Z ; Maj+Z : 1 s)");
+        var plus = K.Plain(Icons.Make(Icons.Add, 12), () => s.NudgeSubDelay(0.1)).Tip("Plus tard de 0,1 s (X ; Maj+X : 1 s)");
+        var value = K.Text(SubDelayText.Label(sync.Total), 12, FontWeights.SemiBold);
+        value.MinWidth = 52;
+        value.TextAlignment = TextAlignment.Center;
+        value.VerticalAlignment = VerticalAlignment.Center;
+        var line = K.H(6, minus, value, plus);
+        if (sync.Total != 0 || sync.Ratio != 1) line.Children.Add(K.Link("Remettre", s.ResetSubTiming, 11).Pad(8, 0, 0, 0));
+        list.Children.Add(line.Pad(10, 0, 10, 0));
+        list.Children.Add(K.H(10,
+            K.Link("◀ Réplique d'avant", () => s.StepSubtitle(-1), 11)
+                .Tip("Sous-titres en avance : au moment où la réplique est dite, affiche celle d'avant maintenant (Maj+C)"),
+            K.Link("Réplique suivante ▶", () => s.StepSubtitle(1), 11)
+                .Tip("Sous-titres en retard : au moment où la réplique est dite, affiche la suivante maintenant (C)")).Pad(10, 0, 10, 0));
+        if (!sync.CanRetime) return;
+
+        var menu = new MenuFlyout();
+        foreach (var (ratio, label) in SubtitleAligner.Ratios)
+        {
+            var item = new ToggleMenuFlyoutItem { Text = label, IsChecked = Math.Abs(ratio - sync.Ratio) < 1e-6 };
+            item.Click += (_, _) => s.SetSubRatio(ratio);
+            menu.Items.Add(item);
+        }
+        var speed = new DropDownButton
+        {
+            Content = K.Text("Vitesse : " + SubtitleAligner.Label(sync.Ratio), 12), Flyout = menu,
+            Background = Theme.White(0), BorderThickness = new Thickness(0), Padding = new Thickness(10, 4, 10, 4),
+        };
+        list.Children.Add(speed.Tip("Si l'écart grandit au fil du film : le sous-titre a été fait pour une vidéo à une autre cadence"));
+        switch (sync.Status)
+        {
+            case SubSyncStatus.Analysing a:
+                list.Children.Add(K.H(6, K.Spinner(14), K.Text("Écoute des voix…" + (a.Step is { } st ? " " + st : ""), 12)).Pad(10, 2, 10, 0));
+                break;
+            case SubSyncStatus.Done d:
+                list.Children.Add(Small(d.Text).Pad(10, 0, 10, 0));
+                list.Children.Add(K.Link("Recaler sur les voix", s.AutoSyncSubtitle).Pad(10, 0, 10, 0));
+                break;
+            case SubSyncStatus.Failed f:
+                list.Children.Add(Small(f.Text).Pad(10, 0, 10, 0));
+                list.Children.Add(K.Link("Recaler sur les voix", s.AutoSyncSubtitle).Pad(10, 0, 10, 0));
+                break;
+            default:
+                list.Children.Add(K.Link("Caler sur les voix", s.AutoSyncSubtitle).Pad(10, 0, 10, 0)
+                    .Tip("Écoute le son et cale le sous-titre dessus, écart d'images/s compris"));
+                break;
+        }
+    }
+
+    /// « Sous-titres en ligne » : ceux de la vidéo d'abord, sinon OpenSubtitles, meilleur choix pris d'un clic.
     UIElement Online()
     {
         switch (m.OnlineSubs)
         {
             case OnlineSubs.Searching:
-                return K.H(6, K.Spinner(14), K.Text("Recherche…", 12)).Pad(10, 10);
+                return K.H(6, K.Spinner(14), K.Text("Recherche du meilleur sous-titre…", 12)).Pad(10, 10);
             case OnlineSubs.Message msg:
-                return K.Text(msg.Text, 11, color: Theme.Secondary, wrap: true).Pad(10, 6, 10, 0);
+                return K.V(2, Small(msg.Text).Pad(10, 6, 10, 0), K.Link("Réessayer", s.SearchSubtitles).Pad(10, 0, 10, 0));
+            case OnlineSubs.Embedded e:
+                return K.V(2, Small($"Sous-titres de la vidéo choisis ({e.Label}) : déjà calés, rien à télécharger.").Pad(10, 6, 10, 0),
+                           K.Link("Chercher quand même en ligne", s.SearchSubtitlesOnline).Pad(10, 0, 10, 0));
             case OnlineSubs.Results r:
                 var v = new StackPanel { Spacing = 2 };
                 v.Children.Add(K.Caps("En ligne", 10, Theme.Secondary).Pad(10, 8, 10, 0));
                 foreach (var x in r.List)
-                {
-                    var label = $"{x.Language.ToUpperInvariant()} · {x.Release}" + (x.HearingImpaired ? " · SME" : "") + (x.MachineTranslated ? " · traduction auto" : "");
-                    v.Children.Add(Row(label, false, () => s.PickOnlineSubtitle(x.Id)).Tip($"{x.Release} — {x.Downloads} téléchargements"));
-                }
+                    v.Children.Add(Row(OnlineLabel(x), x.Id == m.LoadedOnlineSub, () => s.PickOnlineSubtitle(x.Id)).Tip(OnlineHelp(x)));
+                if (OpenSubtitlesAccount.Shared.RemainingText is { } left) v.Children.Add(Small(left).Pad(10, 0, 10, 0));
                 return v;
             default:
-                return K.Link("Chercher en ligne…", s.SearchSubtitles).Pad(10, 4, 10, 0);
+                return K.Link("Sous-titres en ligne", s.SearchSubtitles).Pad(10, 4, 10, 0);
         }
+    }
+
+    /// « FR · Ce fichier · Film.2024.1080p… · SME ».
+    static string OnlineLabel(SubtitleResult r)
+    {
+        var parts = new List<string> { r.Language.ToUpperInvariant() };
+        if (r.HashMatch) parts.Add("Ce fichier");
+        parts.Add(r.Release);
+        if (r.HearingImpaired) parts.Add("SME");
+        if (r.MachineTranslated) parts.Add("traduction auto");
+        return string.Join(" · ", parts);
+    }
+
+    static string OnlineHelp(SubtitleResult r)
+    {
+        var parts = new List<string> { r.Release, $"{r.Downloads} téléchargements" };
+        if (r.HashMatch) parts.Add("envoyé pour exactement ce fichier");
+        if (r.Fps is { } f) parts.Add($"fait pour {f.ToString("0.000", System.Globalization.CultureInfo.GetCultureInfo("fr-FR"))} i/s");
+        return string.Join(" — ", parts);
     }
 
     static Button Row(string label, bool selected, Action action)

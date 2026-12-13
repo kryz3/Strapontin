@@ -48,7 +48,8 @@ sealed class PlayerControls : UserControl
         root.Children.Add(chrome);
         root.Children.Add(Cards());
         root.Children.Add(new Reactive(Episodes, Reactive.On(m, nameof(PlayerModel.EpisodesOpen), nameof(PlayerModel.SeriesId))));
-        root.Children.Add(new Reactive(TopNotices, Reactive.On(m, nameof(PlayerModel.ResumedAt), nameof(PlayerModel.VolumeShown), nameof(PlayerModel.Live))));
+        root.Children.Add(new Reactive(TopNotices, Reactive.On(m, nameof(PlayerModel.ResumedAt), nameof(PlayerModel.VolumeShown), nameof(PlayerModel.Live),
+                                                           nameof(PlayerModel.SubDelayShown), nameof(PlayerModel.SubNotice))));
         root.Children.Add(new Reactive(TypedNumber, Reactive.On(m, nameof(PlayerModel.TypedNumber))).NoHit());
         root.Children.Add(new Reactive(Failed, Reactive.On(m, nameof(PlayerModel.Live))));
         root.Children.Add(new Reactive(InfoBox, Reactive.On(m, nameof(PlayerModel.Info))).NoHit());
@@ -305,7 +306,8 @@ sealed class PlayerControls : UserControl
         flyout.Opening += (_, _) => s.RefreshTracks();
         flyout.Content = new Reactive(() => new TracksPanel(s, live != null),
             Reactive.On(m, nameof(PlayerModel.AudioTracks), nameof(PlayerModel.SubTracks), nameof(PlayerModel.Versions),
-                        nameof(PlayerModel.CurrentVersion), nameof(PlayerModel.OnlineSubs), nameof(PlayerModel.Live)));
+                        nameof(PlayerModel.CurrentVersion), nameof(PlayerModel.OnlineSubs), nameof(PlayerModel.Live),
+                        nameof(PlayerModel.SubSync), nameof(PlayerModel.LoadedOnlineSub)));
         b.Flyout = flyout;
         tracksFlyout = flyout;
         return b;
@@ -385,21 +387,31 @@ sealed class PlayerControls : UserControl
 
     // MARK: messages par-dessus
 
-    static Border Pill(UIElement content) =>
-        K.Box(content, Theme.Glass, 100, new Thickness(14, 8, 14, 8)).Align(HorizontalAlignment.Center, VerticalAlignment.Top).Pad(0, 20, 0, 0);
-
+    /// Notifications du haut : une seule pile au centre, l'une sous l'autre, jamais l'une sur l'autre.
     UIElement? TopNotices()
     {
+        static Border Bare(UIElement content, double radius = 100) => K.Box(content, Theme.Glass, radius, new Thickness(14, 8, 14, 8));
+        var stack = new StackPanel { Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
+                                     Margin = new Thickness(0, 20, 0, 0) };
         if (m.ResumedAt is { } r)
-            return Pill(K.H(12, K.Text($"Reprise à {Time(r)}", 13, FontWeights.SemiBold),
-                            NoFocus(K.Link("Depuis le début", s.RestartFromBeginning, 13))));
-        if (m.VolumeShown is { } v)
-            return Pill(K.Label(v == 0 ? "Son coupé" : $"{(int)v} %", VolumeIcon.Glyph(v, false), 13)).NoHit();
-        if (m.Live is { Notice: { } n, Reconnecting: false })
-            return Pill(K.Label(n, Icons.Dial, 12)).NoHit();
+            stack.Children.Add(Bare(K.H(12, K.Text($"Reprise à {Time(r)}", 13, FontWeights.SemiBold),
+                                        NoFocus(K.Link("Depuis le début", s.RestartFromBeginning, 13)))));
         if (m.Live is { Reconnecting: true, Failed: false })
-            return Pill(K.Label("Reconnexion…", Icons.Refresh, 12)).NoHit();
-        return null;
+            stack.Children.Add(Bare(K.Label("Reconnexion…", Icons.Refresh, 12)).NoHit());
+        else if (m.Live is { Notice: { } n, Reconnecting: false })
+            stack.Children.Add(Bare(K.Label(n, Icons.Dial, 12)).NoHit());
+        if (m.VolumeShown is { } v)
+            stack.Children.Add(Bare(K.Label(v == 0 ? "Son coupé" : $"{(int)v} %", VolumeIcon.Glyph(v, false), 13)).NoHit());
+        if (m.SubDelayShown is { } d)
+            stack.Children.Add(Bare(K.Label("Sous-titres : " + SubDelayText.Label(d), Icons.Captions, 13)).NoHit());
+        if (m.SubNotice is { } note)
+        {
+            var text = K.Text(note, 13, FontWeights.SemiBold, wrap: true);
+            text.TextAlignment = TextAlignment.Center;
+            stack.Children.Add(Bare(K.H(8, Icons.Make(Icons.Captions, 13), text), 14).NoHit());
+            text.MaxWidth = 520;
+        }
+        return stack.Children.Count == 0 ? null : stack;
     }
 
     UIElement? TypedNumber() => m.TypedNumber is { } n
@@ -433,7 +445,9 @@ sealed class PlayerControls : UserControl
             rows.AddRange([("↑ ↓", "Chaîne précédente / suivante"), ("0–9", "Aller à une chaîne"), ("Retour arrière", "Chaîne d'avant"), ("*", "Favori")]);
         else
             rows.AddRange([("↑ ↓", "Volume"), ("[ ] =", "Plus lent, plus vite, vitesse normale"), ("N / Maj+N", "Épisode suivant / précédent"),
-                           ("E", "Tous les épisodes"), ("Entrée", "Passer l'intro, lancer l'épisode suivant")]);
+                           ("E", "Tous les épisodes"), ("Entrée", "Passer l'intro, lancer l'épisode suivant"),
+                           ("Z / X", "Sous-titres plus tôt / plus tard de 0,1 s (Maj : 1 s)"),
+                           ("C / Maj+C", "Caler sur la réplique qu'on entend : la suivante / celle d'avant")]);
         rows.AddRange([("M", "Couper / remettre le son"), ("A / S", "Piste audio / sous-titres suivants"), ("F", "Plein écran"),
                        ("Maj+P", "Mini-lecteur"), ("I", "Informations"), ("Échap", "Fermer")]);
         var grid = new Grid { ColumnSpacing = 18, RowSpacing = 7 };
