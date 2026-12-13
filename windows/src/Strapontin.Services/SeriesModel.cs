@@ -7,6 +7,10 @@ public sealed record RankedRelease(TorznabItem Item, ReleaseInfo Info, double? S
 {
     public string Id => Item.Id;
 
+    /// La liste est triée : celles qui passent les préférences d'abord. Vrai pour la première des autres.
+    public static bool IsFirstOther(IReadOnlyList<RankedRelease> list, int i) =>
+        i < list.Count && list[i].Score == null && (i == 0 || list[i - 1].Score != null);
+
     /// La recommandée d'abord : la mieux notée, puis la plus partagée.
     public static int Compare(RankedRelease a, RankedRelease b)
     {

@@ -279,7 +279,25 @@ static class FicheUi
     // MARK: versions à télécharger
 
     /// Une version trouvée sur l'indexeur, en mots simples : ce qu'on aura et si ça viendra vite (le nom au survol).
-    public static FrameworkElement ReleaseRow(RankedRelease release, bool recommended, bool sent, Action download, string? blocked = null)
+    public static FrameworkElement ReleaseRow(RankedRelease release, bool recommended, bool sent, Action download, string? blocked = null,
+                                              bool firstOther = false)
+    {
+        var button = ReleaseButton(release, recommended, sent, download, blocked);
+        // première des versions qui ne passent pas tes préférences : un titre les sépare des autres
+        return firstOther
+            ? K.V(6, K.Caps("Ne correspondent pas à tes préférences (langue inconnue ou autre, qualité)", 10, Theme.Secondary).Pad(4, 10, 0, 0), button)
+            : button;
+    }
+
+    /// La source qui a donné cette version, quand il y en a plusieurs.
+    static string? SourceName(RankedRelease r)
+    {
+        var list = TrackerModel.Shared.Indexers.Where(x => x.Enabled).ToList();
+        if (list.Count < 2 || r.Item.SourceId is not { } id) return null;
+        return list.FirstOrDefault(x => x.Id == id)?.Name;
+    }
+
+    static Button ReleaseButton(RankedRelease release, bool recommended, bool sent, Action download, string? blocked)
     {
         var icon = Icons.Make(sent ? Icons.Check : Icons.Download, 18, sent ? Green : Theme.White(release.Score == null ? 0.4 : 0.9));
         var title = K.H(8, recommended ? KCards.Badge("RECOMMANDÉE", Theme.AccentBrush) : null, K.Text(Plain(release), 14, FontWeights.SemiBold));
@@ -288,7 +306,7 @@ static class FicheUi
             Fill = n == 0 ? new SolidColorBrush(DownloadPhase.Error.Tint()) : n < 5 ? Orange : Green };
         var row = K.Columns("Auto,*,Auto",
             new Border { Width = 30, Child = icon },
-            K.V(4, title, K.Text(Availability(n), 12, null, Theme.Secondary)).Pad(14, 0, 20, 0),
+            K.V(4, title, K.Text(string.Join(" · ", new[] { Availability(n), SourceName(release) }.OfType<string>()), 12, null, Theme.Secondary)).Pad(14, 0, 20, 0),
             K.V(3, K.Text(Format.Size(release.Item.Size), 13, FontWeights.SemiBold).Align(HorizontalAlignment.Right, VerticalAlignment.Top), seed));
         var box = K.Box(row, Theme.White(0.03), 10, new Thickness(14, 10, 14, 10));
         var b = KCards.Card(box, download);
@@ -332,6 +350,10 @@ static class FicheUi
             case ReleaseLanguage.Vfq: p.Add("Français (Québec)"); break;
             case ReleaseLanguage.Vostfr: p.Add("VO sous-titrée"); break;
             case ReleaseLanguage.Vo: p.Add("VO"); break;
+            case null:
+                // le nom ne dit rien de la langue : on le dit, sans deviner (les vraies pistes sont lues au téléchargement)
+                p.Add(System.Text.RegularExpressions.Regex.IsMatch(r.Item.ReleaseName.ToLowerInvariant(), @"\benglish\b|\beng\b|\bvo\b") ? "VO (anglais)" : "Langue inconnue");
+                break;
         }
         var q = r.Item.ReleaseName.ToLowerInvariant();
         if (System.Text.RegularExpressions.Regex.IsMatch(q, @"\bdv\b|dolby.?vision|\bdovi\b")) p.Add("Dolby Vision");
@@ -364,7 +386,8 @@ static class FicheUi
             var i = 0;
             foreach (var r in versions.Take(showAll ? versions.Count : first))
             {
-                list.Children.Add(ReleaseRow(r, i == 0 && r.Score != null, tracker.IsSent(r), () => tracker.Grab(r, media), blocked?.Invoke(r)));
+                list.Children.Add(ReleaseRow(r, i == 0 && r.Score != null, tracker.IsSent(r), () => tracker.Grab(r, media), blocked?.Invoke(r),
+                                             RankedRelease.IsFirstOther(versions, i)));
                 i++;
             }
             toggle.Content = showAll ? "Moins de versions" : $"Afficher les {versions.Count} versions";
@@ -395,10 +418,11 @@ static class FicheUi
             body.Children.Clear();
             if (Warning(error ?? tracker.GrabErrors.GetValueOrDefault(media.Key)) is { } w) body.Children.Add(w);
             if (versions.Count == 0) body.Children.Add(K.Text("Aucune version à télécharger trouvée.", 13, null, Theme.Secondary));
-            var i = 0;
-            foreach (var r in versions)
+            for (var i = 0; i < versions.Count; i++)
             {
-                body.Children.Add(ReleaseRow(r, i++ == 0 && r.Score != null, tracker.IsSent(r), () => tracker.Grab(r, media)));
+                var r = versions[i];
+                body.Children.Add(ReleaseRow(r, i == 0 && r.Score != null, tracker.IsSent(r), () => tracker.Grab(r, media),
+                                             firstOther: RankedRelease.IsFirstOther(versions, i)));
             }
         };
         await Shell.Show(d);

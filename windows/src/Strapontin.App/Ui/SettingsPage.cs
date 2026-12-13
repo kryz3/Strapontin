@@ -414,25 +414,95 @@ static class S
     {
         var m = TrackerModel.Shared;
         return Page(
-            Live(() => Page([.. m.Indexers.Select((ix, i) => IndexerSection(ix, i, m.Indexers.Count)),
-                Section(null, "Toutes les sources actives sont interrogées ensemble. En cas de doublon, la première de la liste l'emporte ; si l'une est en panne, les autres prennent le relais. Un site public se branche par le nom de sa définition Prowlarr, lu directement par Strapontin. Une API Torznab : ton indexeur, ou ce que donne Jackett / Prowlarr pour lui ; les clés API (pas des passkeys) restent sur ce PC, dans des fichiers que toi seul peux lire.",
-                    K.H(10, Action("Ajouter un site", () => m.AddIndexer(IndexerKind.Site)),
-                        Action("Ajouter une API Torznab", () => m.AddIndexer(IndexerKind.Torznab))))]),
-                m, nameof(TrackerModel.Indexers)),
+            Live(() =>
+            {
+                var add = Action("Ajouter un site public…", () => _ = SiteCatalogDialog.Show(), accent: true);
+                var other = new DropDownButton { Content = "Autre source" };
+                var menu = new MenuFlyout();
+                var torznab = new MenuFlyoutItem { Text = "API Torznab (indexeur privé, Jackett, Prowlarr)" };
+                torznab.Click += (_, _) => m.AddIndexer(IndexerKind.Torznab);
+                var site = new MenuFlyoutItem { Text = "Site par sa définition Prowlarr" };
+                site.Click += (_, _) => m.AddIndexer(IndexerKind.Site);
+                menu.Items.Add(torznab);
+                menu.Items.Add(site);
+                other.Flyout = menu;
+                return Section("Sources",
+                    "Toutes les sources actives sont interrogées ensemble, et leurs résultats réunis. En cas de doublon, la plus haute dans la liste l'emporte ; si l'une est en panne, les autres répondent quand même. Les sites publics ne demandent ni compte ni clé. Les clés API d'un indexeur privé restent sur ce PC, dans des fichiers que toi seul peux lire.",
+                    [.. m.Indexers.Select((ix, i) => IndexerSection(ix, i, m.Indexers.Count)),
+                     m.Indexers.Count == 0 ? K.Text("Aucune source : ajoute un site public pour chercher et télécharger.", 13, null, Theme.Secondary) : null,
+                     K.H(10, add, other)]);
+            }, m, nameof(TrackerModel.Indexers)),
             Section("Suivi automatique", null,
                 Toggle("Télécharger tout seul les films et séries suivis", () => m.AutoEnabled, v => m.AutoEnabled = v),
                 Number("Vérifier toutes les (minutes)", () => m.CheckMinutes, v => m.CheckMinutes = v, 5, 240, 5)),
             Section("Versions préférées", null,
                 Row("Langue et qualité", K.Link("Réglages › Préférences", () => Nav.Shared.Open("settings:preferences"), 13)),
-                Number("Seeders minimum", () => m.Prefs.MinSeeders, v => m.Prefs = m.Prefs with { MinSeeders = v }, 0, 50)));
+                Number("Seeders minimum", () => m.Prefs.MinSeeders, v => m.Prefs = m.Prefs with { MinSeeders = v }, 0, 50)),
+            K.Text("Ce que chaque source a répondu à chaque recherche est noté dans " + System.IO.Path.Combine(AppPaths.Logs, "recherches.log") + ".",
+                   12, null, Theme.Secondary, wrap: true).Also(x => x.IsTextSelectionEnabled = true));
     }
 
-    /// Une source dans les réglages : adresse, clé (ou définition du site), catégories, ordre.
+    /// Résultat du dernier essai de chaque source (« … » pendant l'essai), gardé quand la liste est redessinée.
+    static readonly Dictionary<string, string> SourceTests = [];
+    static readonly HashSet<string> SourcesOpen = [];
+
+    /// Une source : ligne repliée (interrupteur, nom, genre, état du dernier essai, menu), réglages dépliés en dessous.
     static FrameworkElement IndexerSection(IndexerConfig ix, int index, int count)
     {
         var m = TrackerModel.Shared;
-        var header = (index == 0 ? "Source principale" : $"Source de secours {index}") + (ix.Kind == IndexerKind.Site ? " · site" : "");
         var def = TrackerModel.SiteDefinitionOf(ix);
+        IndexerConfig Current() => m.Indexers.FirstOrDefault(x => x.Id == ix.Id) ?? ix;
+
+        var testIcon = new ContentControl { VerticalAlignment = VerticalAlignment.Center };
+        var testText = K.Text("", 12, null, FicheUi.Orange, wrap: true);
+        void ShowTest()
+        {
+            var test = SourceTests.GetValueOrDefault(ix.Id);
+            testIcon.Content = test == null ? null
+                : test == "…" ? K.Spinner(16)
+                : Icons.Make(test.StartsWith('✓') ? Icons.Check : Icons.Warning, 14, test.StartsWith('✓') ? FicheUi.Green : FicheUi.Orange).Tip(test);
+            testText.Text = test is { } x && x != "…" && !x.StartsWith('✓') ? x : "";
+            testText.Visibility = testText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        async void RunTest()
+        {
+            SourceTests[ix.Id] = "…";
+            ShowTest();
+            string r;
+            try { r = await m.Test(Current()); } catch (Exception e) { r = e.Message; }
+            await UiThread.Switch();
+            SourceTests[ix.Id] = r;
+            ShowTest();
+        }
+
+        var toggle = new ToggleSwitch { IsOn = ix.Enabled, OnContent = "", OffContent = "", MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
+        toggle.Toggled += (_, _) => { if (toggle.IsOn != Current().Enabled) m.Update(ix.Id, x => x.Enabled = toggle.IsOn); };
+        var host = (ix.Kind == IndexerKind.Site && ix.Endpoint.Length == 0 ? def?.Links.FirstOrDefault() : ix.Endpoint) is { } a
+                   && Uri.TryCreate(a, UriKind.Absolute, out var u) ? u.Host : null;
+        var subtitle = string.Join(" · ", new[] { ix.Kind == IndexerKind.Site ? "Site public" : "API Torznab", host }.OfType<string>());
+        var name = K.H(6, K.Text(ix.Name.Length == 0 ? "Sans nom" : ix.Name, 14, FontWeights.Medium));
+        if (index == 0 && count > 1) name.Children.Add(K.Text("prioritaire", 11, FontWeights.SemiBold, Theme.Secondary).Also(x => x.VerticalAlignment = VerticalAlignment.Center));
+        var text = K.V(2, name, K.Text(subtitle, 12, null, Theme.Secondary, lines: 1), testText);
+        text.Opacity = ix.Enabled ? 1 : 0.5;
+
+        var menu = new MenuFlyout();
+        void Item(string title, System.Action act, bool enabled = true)
+        {
+            var it = new MenuFlyoutItem { Text = title, IsEnabled = enabled };
+            it.Click += (_, _) => act();
+            menu.Items.Add(it);
+        }
+        Item("Tester", RunTest);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Item("Monter", () => m.MoveIndexer(ix.Id, -1), index > 0);
+        Item("Descendre", () => m.MoveIndexer(ix.Id, 1), index < count - 1);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Item("Retirer cette source", () => { SourceTests.Remove(ix.Id); m.RemoveIndexer(ix.Id); });
+        var more = new Button { Content = Icons.Make(Icons.More, 14), Flyout = menu, Background = Theme.White(0), BorderThickness = new Thickness(0),
+                                VerticalAlignment = VerticalAlignment.Center }.Tip("Tester, déplacer, retirer");
+        var row = K.Columns("Auto,*,Auto,Auto", toggle, text, testIcon.Pad(8, 0, 8, 0), more);
+        row.ColumnSpacing = 6;
+
         var definitionName = ix.DefinitionId ?? "";
         UIElement?[] specific = ix.Kind == IndexerKind.Site
             ? [
@@ -444,27 +514,39 @@ static class S
                 }),
                 def == null ? null : K.Text($"{def.Name} : {(def.RequiresLogin ? "demande un compte, non géré" : "site public")}", 12, null, Theme.Secondary),
                 Field("Adresse du site", () => ix.Endpoint, v => m.Update(ix.Id, x => x.Endpoint = v), def?.Links.FirstOrDefault() ?? "https://site.exemple/"),
+                K.Text("Le nom du fichier de définition chez Prowlarr (sans .yml), ou l'adresse d'un fichier de définition. Adresse vide = celle de la définition ; ces sites changent souvent de domaine, mets ici le nouveau.", 12, null, Theme.Secondary, wrap: true),
             ]
             : [
                 Field("Adresse de l'API Torznab", () => ix.Endpoint, v => m.Update(ix.Id, x => x.Endpoint = v, resetsBuild: true), "https://indexeur.exemple/api"),
                 Field("Clé API", () => m.Key(ix.Id), v => m.SetKey(ix.Id, v), secret: true),
             ];
-        var footer = ix.Kind == IndexerKind.Site
-            ? "Le nom du fichier de définition chez Prowlarr (sans .yml), ou l'adresse d'un fichier de définition. Adresse vide = celle de la définition ; ces sites changent souvent de domaine, mets ici le nouveau."
-            : ix.FromBuild ? "Fournie par la configuration de build (.env). Modifie l'adresse ou la clé pour utiliser tes propres réglages." : null;
-        var up = Action("↑", () => m.MoveIndexer(ix.Id, -1));
-        up.IsEnabled = index > 0;
-        var down = Action("↓", () => m.MoveIndexer(ix.Id, 1));
-        down.IsEnabled = index < count - 1;
-        return Section(header, footer, [
+        var details = new StackPanel { Spacing = 12, Padding = new Thickness(0, 4, 0, 0) };
+        UIElement?[] parts =
+        [
             Field("Nom", () => ix.Name, v => m.Update(ix.Id, x => x.Name = v)),
-            Toggle("Active", () => ix.Enabled, v => m.Update(ix.Id, x => x.Enabled = v)),
             .. specific,
             Advanced(
                 Field("Catégories films", () => ix.MovieCategories, v => m.Update(ix.Id, x => x.MovieCategories = v), "2000", width: 160),
                 Field("Catégories séries", () => ix.TvCategories, v => m.Update(ix.Id, x => x.TvCategories = v), "5000", width: 160)),
-            Test("Tester", () => m.Test(ix), up, down, Action("Retirer", () => m.RemoveIndexer(ix.Id))),
-        ]);
+            Test("Tester", () => m.Test(Current())),
+            ix.FromBuild ? K.Text("Fournie par la configuration de build (.env). Modifie l'adresse ou la clé pour utiliser tes propres réglages.", 12, null, Theme.Secondary, wrap: true) : null,
+        ];
+        foreach (var e in parts) if (e != null) details.Children.Add(e);
+
+        // une source pas encore réglée s'ouvre d'elle-même
+        var unset = ix.Kind == IndexerKind.Site ? def == null : ix.Endpoint.Length == 0;
+        var expander = new Expander
+        {
+            Header = row, Content = details, IsExpanded = unset || SourcesOpen.Contains(ix.Id),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Background = null, BorderThickness = new Thickness(0), Padding = new Thickness(0, 8, 0, 0),
+        };
+        expander.Expanding += (_, _) => SourcesOpen.Add(ix.Id);
+        expander.Collapsed += (_, _) => SourcesOpen.Remove(ix.Id);
+        ShowTest();
+        // l'état de chaque source se voit d'un coup d'œil à l'ouverture des réglages
+        if (!SourceTests.ContainsKey(ix.Id) && ix.Enabled && m.IsReady(ix)) RunTest();
+        return expander;
     }
 
     // MARK: TV et streaming
@@ -519,6 +601,107 @@ static class S
         }, Reactive.On(store, nameof(IPTVStore.Playlists), nameof(IPTVStore.Channels), nameof(IPTVStore.VodLookup), nameof(IPTVStore.VodLoading),
             nameof(IPTVStore.Loading), nameof(IPTVStore.Error), nameof(IPTVStore.Configured)));
         return Page(list);
+    }
+}
+
+/// Choisir un site public dans la liste de Prowlarr : recherche, puis « Ajouter », qui branche et essaie la source.
+static class SiteCatalogDialog
+{
+    public static async Task Show()
+    {
+        if (AppWindows.Main?.Content?.XamlRoot is not { } root) return;
+        var m = TrackerModel.Shared;
+        var results = new Dictionary<string, string>();
+        var adding = new HashSet<string>();
+        var query = new TextBox { PlaceholderText = "Rechercher (nom, langue, films, séries, animés…)" };
+        var showAll = new CheckBox { Content = "Sites à compte", MinWidth = 0 };
+        Reactive? body = null;
+        UIElement Row(SiteCatalog.Entry e)
+        {
+            var title = K.H(6, K.Text(e.Name, 14, FontWeights.SemiBold),
+                K.Box(K.Text(Language(e.Language), 11, FontWeights.SemiBold, Theme.Secondary), Theme.White(0.08), 4, new Thickness(5, 1, 5, 1))
+                    .Also(x => x.VerticalAlignment = VerticalAlignment.Center));
+            if (!e.IsPublic) title.Children.Add(K.Text("compte requis", 11, null, FicheUi.Orange).Also(x => x.VerticalAlignment = VerticalAlignment.Center));
+            var text = K.V(3, title);
+            if (e.Description.Length > 0) text.Children.Add(K.Text(e.Description, 12, null, Theme.Secondary, lines: 2));
+            if (results.GetValueOrDefault(e.Id) is { } r) text.Children.Add(K.Text(r, 12, null, r.StartsWith('✓') ? FicheUi.Green : FicheUi.Orange, lines: 2));
+            UIElement right;
+            if (adding.Contains(e.Id)) right = K.Spinner(18);
+            else if (m.HasSite(e.Id)) right = K.Label("Ajouté", Icons.Check, 12, null, Theme.Secondary);
+            else
+            {
+                var b = S.Action("Ajouter", async () =>
+                {
+                    adding.Add(e.Id);
+                    body!.Rebuild();
+                    var r = await m.AddSite(e);
+                    await UiThread.Switch();
+                    results[e.Id] = r;
+                    adding.Remove(e.Id);
+                    body.Rebuild();
+                });
+                b.IsEnabled = e.IsPublic;
+                right = b.Tip(e.IsPublic ? "Ajouter et essayer ce site" : "Ce site demande un compte : pas encore géré");
+            }
+            ((FrameworkElement)right).VerticalAlignment = VerticalAlignment.Center;
+            var c = K.Columns("*,Auto", text, right);
+            c.ColumnSpacing = 12;
+            c.Padding = new Thickness(0, 6, 0, 6);
+            return c;
+        }
+        UIElement Build()
+        {
+            if (m.Catalog.Count == 0)
+            {
+                if (m.CatalogError is { } err)
+                    return K.V(12, K.Label(err, Icons.Warning, 13, null, FicheUi.Orange), S.Action("Réessayer", () => _ = m.LoadCatalog(true)))
+                        .Also(x => { x.HorizontalAlignment = HorizontalAlignment.Center; x.VerticalAlignment = VerticalAlignment.Center; });
+                return K.V(10, new ProgressBar { Value = (m.CatalogProgress ?? 0) * 100, Width = 240 },
+                           K.Text("Chargement de la liste des sites…", 13, null, Theme.Secondary),
+                           K.Text("Une fois par semaine, quelques secondes.", 11, null, Theme.Secondary))
+                    .Also(x => { x.HorizontalAlignment = HorizontalAlignment.Center; x.VerticalAlignment = VerticalAlignment.Center; });
+            }
+            var list = SiteCatalog.Filter(m.Catalog.Where(e => showAll.IsChecked == true || e.IsPublic), query.Text);
+            if (list.Count == 0)
+                return K.Text("Aucun site ne correspond.", 13, null, Theme.Secondary).Also(x => { x.HorizontalAlignment = HorizontalAlignment.Center; x.VerticalAlignment = VerticalAlignment.Center; });
+            // les 300 premiers : la recherche affine
+            var v = new StackPanel { Spacing = 0 };
+            foreach (var e in list.Take(300)) v.Children.Add(Row(e));
+            return new ScrollViewer { Content = v, Padding = new Thickness(0, 0, 14, 0) };
+        }
+        body = new Reactive(Build, Reactive.On(m, nameof(TrackerModel.Catalog), nameof(TrackerModel.CatalogProgress), nameof(TrackerModel.CatalogError),
+                                               nameof(TrackerModel.Indexers)));
+        query.TextChanged += (_, _) => body.Rebuild();
+        showAll.Checked += (_, _) => body.Rebuild();
+        showAll.Unchecked += (_, _) => body.Rebuild();
+        var top = K.V(10,
+            K.Text("Des sites sans compte ni clé, décrits par Prowlarr et lus directement par Strapontin. Ajoute-en plusieurs : ils sont interrogés ensemble.", 13, null, Theme.Secondary, wrap: true),
+            K.Columns("*,Auto", query, showAll.Pad(10, 0, 0, 0)));
+        var grid = new Grid { Width = 520, Height = 520, RowSpacing = 12 };
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition());
+        Grid.SetRow(body, 1);
+        grid.Children.Add(top);
+        grid.Children.Add(body);
+        var d = new ContentDialog
+        {
+            XamlRoot = root, Title = "Ajouter un site public", RequestedTheme = ElementTheme.Dark, Content = grid,
+            CloseButtonText = "Terminé", DefaultButton = ContentDialogButton.Close,
+        };
+        _ = m.LoadCatalog();
+        await Shell.Show(d);
+    }
+
+    /// « fr-FR » → « Français ».
+    static string Language(string code)
+    {
+        var b = code.Split('-')[0];
+        try
+        {
+            var n = new System.Globalization.CultureInfo(b).DisplayName;
+            return n.Length > 0 && !n.StartsWith("Unknown", StringComparison.Ordinal) ? char.ToUpper(n[0]) + n[1..] : code;
+        }
+        catch (System.Globalization.CultureNotFoundException) { return code; }
     }
 }
 

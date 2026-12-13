@@ -93,15 +93,98 @@ public sealed class TrackerModel : Observable
     {
         var (yaml, def) = await SiteDefinition.Fetch(idOrUrl);
         await UiThread.Switch();
+        // nom par défaut, ou celui de la définition d'avant : il prend le nom du nouveau site
+        var old = indexers.FirstOrDefault(x => x.Id == id) is { } cur ? SiteDefinitionOf(cur)?.Name : null;
         Update(id, ix =>
         {
             ix.DefinitionId = idOrUrl.Trim();
             ix.Definition = yaml;
-            if (ix.Name.Length == 0 || ix.Name.StartsWith("Site ")) ix.Name = def.Name;
+            if (ix.Name.Length == 0 || ix.Name.StartsWith("Site ") || ix.Name == old) ix.Name = def.Name;
         });
         Raise(nameof(Indexers));
         return def;
     }
+
+    // MARK: liste des sites publics (Prowlarr), chargée à l'ouverture du choix et gardée une semaine
+
+    List<SiteCatalog.Entry> catalog = [];
+    double? catalogProgress;
+    string? catalogError;
+    public IReadOnlyList<SiteCatalog.Entry> Catalog => catalog;
+    public double? CatalogProgress { get => catalogProgress; private set => Set(ref catalogProgress, value); }
+    public string? CatalogError { get => catalogError; private set => Set(ref catalogError, value); }
+    static string CatalogFile => AppPaths.File("site-catalog.json");
+
+    public async Task LoadCatalog(bool force = false)
+    {
+        await UiThread.Switch();
+        if (catalog.Count == 0)
+        {
+            try
+            {
+                if (System.Text.Json.JsonSerializer.Deserialize<List<SiteCatalog.Entry>>(File.ReadAllText(CatalogFile)) is { } saved)
+                { catalog = SiteCatalog.Sort(saved, "fr"); Raise(nameof(Catalog)); }
+            }
+            catch (Exception e) when (e is IOException or System.Text.Json.JsonException or UnauthorizedAccessException) { }
+        }
+        var age = File.Exists(CatalogFile) ? DateTime.Now - File.GetLastWriteTime(CatalogFile) : TimeSpan.MaxValue;
+        if (!(force || catalog.Count == 0 || age > TimeSpan.FromDays(7)) || CatalogProgress != null) return;
+        CatalogProgress = 0;
+        CatalogError = null;
+        try
+        {
+            var l = await SiteCatalog.Load("fr", progress: x => UiThread.Post(() => { if (CatalogProgress != null) CatalogProgress = x; }));
+            await UiThread.Switch();
+            catalog = l;
+            Raise(nameof(Catalog));
+            try { File.WriteAllText(CatalogFile, System.Text.Json.JsonSerializer.Serialize(l)); } catch (IOException) { }
+        }
+        catch (Exception e)
+        {
+            await UiThread.Switch();
+            if (catalog.Count == 0) CatalogError = "Liste indisponible : " + e.Message;
+        }
+        CatalogProgress = null;
+    }
+
+    /// Branche un site de la liste : nouvelle source, définition chargée, puis essai. Renvoie le résultat de l'essai.
+    public async Task<string> AddSite(SiteCatalog.Entry e)
+    {
+        var ix = new IndexerConfig { Kind = IndexerKind.Site, Name = e.Name, Enabled = true };
+        indexers.Add(ix);
+        SaveIndexers();
+        Raise(nameof(Indexers));
+        try { await LoadDefinition(ix.Id, e.Id); }
+        catch (Exception ex)
+        {
+            await UiThread.Switch();
+            RemoveIndexer(ix.Id);
+            Raise(nameof(Indexers));
+            return ex.Message;
+        }
+        return await Test(indexers.FirstOrDefault(x => x.Id == ix.Id) ?? ix);
+    }
+
+    public bool HasSite(string definitionId) => indexers.Any(x => x.DefinitionId == definitionId);
+
+    /// Journal des recherches (Logs\recherches.log) : ce que chaque source a répondu, pour comprendre une fiche vide.
+    /// Gardé court (les 400 dernières lignes).
+    public static void Journal(string line)
+    {
+        lock (JournalLock)
+        {
+            try
+            {
+                var path = Path.Combine(AppPaths.Logs, "recherches.log");
+                var lines = File.Exists(path) ? File.ReadAllLines(path).ToList() : [];
+                lines.Add(DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:sszzz") + " " + line);
+                File.WriteAllLines(path, lines.TakeLast(400));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    static readonly object JournalLock = new();
 
     /// Sources en panne lors de la dernière recherche, à afficher sans masquer les résultats des autres.
     public string? SourceWarnings { get => sourceWarnings; private set => Set(ref sourceWarnings, value); }
@@ -209,10 +292,13 @@ public sealed class TrackerModel : Observable
     {
         if (!Configured) throw TorznabException.NoKey();
         // copie d'essai : indexeur factice local (torrents publics), sans la clé
-        return pool ??= Essai.FakeTracker is { } fake
+        if (pool != null) return pool;
+        pool = Essai.FakeTracker is { } fake
             ? new IndexerPool([new IndexerPool.Entry("essai", "Essai", new TorznabClient(fake, "essai"))])
             : new IndexerPool([.. indexers.Where(IsReady).Select(ix => MakeSource(ix) is { } src ? new IndexerPool.Entry(ix.Id, ix.Name, src) : null)
                                           .OfType<IndexerPool.Entry>()]);
+        Journal("Sources interrogées : " + string.Join(", ", indexers.Select(x => $"{x.Name} ({(IsReady(x) ? "prête" : x.Enabled ? "pas prête" : "inactive")})")));
+        return pool;
     }
 
     async Task NoteFailures(IndexerPool p)
@@ -236,7 +322,7 @@ public sealed class TrackerModel : Observable
     {
         var t = Tracker();
         var r = media.Kind == MediaKind.Movie
-            ? await t.SearchMovie(media.OriginalTitle ?? media.Title, media.Year, media.TmdbId, media.ImdbId)
+            ? await t.SearchMovie(media.OriginalTitle ?? media.Title, media.Year, media.TmdbId, media.ImdbId, [media.Title])
             : await t.SearchTV(media.OriginalTitle ?? media.Title, [media.Title], season, null, media.ImdbId, media.TvdbId);
         await NoteFailures(t);
         Results = r;
@@ -304,7 +390,7 @@ public sealed class TrackerModel : Observable
     {
         var t = Tracker();
         var items = media.Kind == MediaKind.Movie
-            ? await t.SearchMovie(media.OriginalTitle ?? media.Title, media.Year, media.TmdbId, media.ImdbId)
+            ? await t.SearchMovie(media.OriginalTitle ?? media.Title, media.Year, media.TmdbId, media.ImdbId, [media.Title])
             : await t.SearchTV(media.OriginalTitle ?? media.Title, [media.Title], season, episode, media.ImdbId, media.TvdbId);
         await UiThread.Switch();
         var f = new Follow(media);
@@ -322,6 +408,9 @@ public sealed class TrackerModel : Observable
             if (media.Kind == MediaKind.Tv && season is { } s2 && episode is { } e && !info.IsRelease(s2, e)) return null;
             return new RankedRelease(it, info, ReleasePicker.Score(it, info, seriesPrefs, style));
         }).OfType<RankedRelease>());
+        var what = media.Kind == MediaKind.Movie ? media.Title : $"{media.Title} S{season ?? 0}" + (episode is { } ep ? $"E{ep}" : "");
+        Journal($"{what} : {items.Count} résultats, {ranked.Count} retenus · [{string.Join(", ", t.Names)}] " + string.Join(" · ", t.Report)
+                + " · ex. : " + string.Join(" | ", items.Take(3).Select(x => x.ReleaseName)));
         if (media.Kind == MediaKind.Movie) NoteVersions(ranked.Count, media.Key);
         return ranked;
     }
@@ -577,7 +666,7 @@ public sealed class TrackerModel : Observable
         {
             var t = Tracker();
             var items = f.Kind == MediaKind.Movie
-                ? await t.SearchMovie(f.OriginalTitle ?? f.Title, f.Year, f.TmdbId, f.ImdbId)
+                ? await t.SearchMovie(f.OriginalTitle ?? f.Title, f.Year, f.TmdbId, f.ImdbId, [f.Title])
                 : await t.SearchTV(f.OriginalTitle ?? f.Title, [f.Title], null, null, f.ImdbId, f.TvdbId);
             await UiThread.Switch();
             await Apply(items, [f]);
