@@ -187,7 +187,7 @@ static partial class KCards
         if (d.Error is { } err) v.Children.Add(K.Label(err, Icons.Warning, 13, FontWeights.Normal, new SolidColorBrush(DownloadPhase.Waiting.Tint())));
         v.Margin = new Thickness(Theme.Margin, 0, Theme.Margin, 0);
         return v;
-    }, Reactive.On(DownloadsModel.Shared, nameof(DownloadsModel.Entries), nameof(DownloadsModel.Error)));
+    }, Reactive.On(DownloadsModel.Shared, nameof(DownloadsModel.Entries), nameof(DownloadsModel.Error)), Reactive.On(ContentCheck.Shared));
 
     static FrameworkElement TorrentRow(Torrent t, DownloadEntry e)
     {
@@ -207,8 +207,34 @@ static partial class KCards
         cancel = CircleButton(Icons.Close, () => _ = Shell.ConfirmCancelDownload(cancel!.XamlRoot, Single(e, t), [t.Hash]),
             t.IsDone ? "Retirer des téléchargements" : "Annuler le téléchargement");
         buttons.Children.Add(cancel);
-        var row = K.Columns("Auto,*,Auto", ProgressRing(t.Progress, phase, 30), K.V(6, name, bar, info).Pad(14, 0, 16, 0), buttons);
+        var row = K.Columns("Auto,*,Auto", ProgressRing(t.Progress, phase, 30), K.V(6, name, bar, info, ContentLine(t, e)).Pad(14, 0, 16, 0), buttons);
         return K.Box(row, Theme.White(0.04), 10, new Thickness(14, 10, 14, 10));
+    }
+
+    /// Ce que contient vraiment le fichier, lu dans son en-tête ; alerte si la langue voulue n'y est pas.
+    static UIElement? ContentLine(Torrent t, DownloadEntry e)
+    {
+        var check = ContentCheck.Shared;
+        if (check.Tracks.GetValueOrDefault(t.Hash.ToLowerInvariant()) is { } m)
+        {
+            var lacks = check.LacksWantedLanguage(t.Hash);
+            var color = lacks ? FicheUi.Orange : Theme.White(1);
+            var line = K.H(6, Icons.Make(lacks ? Icons.Warning : Icons.Check, 12, lacks ? FicheUi.Orange : FicheUi.Green),
+                           K.Text(m.Summary, 12, FontWeights.Medium, color, wrap: true));
+            if (lacks && !t.IsDone)
+            {
+                HyperlinkButton? link = null;
+                link = K.Link("Annuler et choisir une autre version", () => _ = Shell.ConfirmCancelDownload(link!.XamlRoot, Single(e, t), [t.Hash]), 12);
+                line.Children.Add(link);
+            }
+            var tip = (m.File is { } f ? $"Lu dans « {f} »" : "")
+                      + (lacks ? $"\nNi son ni sous-titres complets en {MediaTracks.LanguageName(ContentCheck.WantedLanguage)} dans ce fichier." : "");
+            if (tip.Trim().Length > 0) line.Tip(tip.Trim());
+            return line;
+        }
+        if (!t.IsDone && TorrentEngine.Shared.Current == TorrentEngine.Backend.Builtin)
+            return K.Text("Son et sous-titres : lecture du début du fichier…", 11, null, Theme.Secondary);
+        return null;
     }
 
     static string TransferBadge(EpisodeTransfer x)

@@ -139,6 +139,7 @@ public sealed class DownloadsModel : Observable
                 lastProgress[t.Hash] = t.IsDone ? 1 : t.Progress;
             }
             torrents = list;
+            _ = ContentCheck.Shared.Update(list, c);
             if (!listedOnce)
             {
                 listedOnce = true;

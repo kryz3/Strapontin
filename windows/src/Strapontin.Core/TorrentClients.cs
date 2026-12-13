@@ -270,6 +270,25 @@ public sealed class TransmissionClient : ITorrentClient
         };
     }
 
+    /// Les fichiers d'un torrent et les morceaux déjà reçus : pour lire l'en-tête d'une vidéo avant la fin.
+    public async Task<TorrentContent?> Content(string hash)
+    {
+        string[] fields = ["files", "pieces", "pieceSize", "pieceCount", "downloadDir", "sequential_download", "percentDone"];
+        var args = new JsonObject { ["ids"] = new JsonArray(hash), ["fields"] = new JsonArray(fields.Select(f => (JsonNode)f!).ToArray()) };
+        var list = (await Call("torrent-get", args)).Objs("torrents");
+        if (list.Count == 0) return null;
+        var t = list[0];
+        var files = t.Objs("files").Select(f => new TorrentContent.File(f.Str("name") ?? "", f.Long("length") ?? 0, f.Long("bytesCompleted") ?? 0)).ToList();
+        byte[] pieces;
+        try { pieces = Convert.FromBase64String(t.Str("pieces") ?? ""); } catch (FormatException) { pieces = []; }
+        return new TorrentContent(files, pieces, t.Long("pieceSize") ?? 0, t.Str("downloadDir") ?? "",
+                                  t.Bool("sequential_download") ?? false, t.Dbl("percentDone") ?? 0);
+    }
+
+    /// Téléchargement dans l'ordre : le début des fichiers (et donc leurs pistes) arrive en premier.
+    public async Task SetSequential(string hash, bool on) =>
+        await Call("torrent-set", new JsonObject { ["ids"] = new JsonArray(hash), ["sequential_download"] = on });
+
     public async Task Add(TorrentPayload payload, string? savePath, bool paused = false)
     {
         var args = new JsonObject { ["paused"] = paused };
