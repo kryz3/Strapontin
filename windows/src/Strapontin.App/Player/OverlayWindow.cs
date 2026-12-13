@@ -36,6 +36,11 @@ sealed class OverlayWindow : Window
         SetWindowLongPtr(Handle, GWLP_HWNDPARENT, video.Handle);
         var ex = (int)GetWindowLongPtr(Handle, GWL_EXSTYLE);
         SetWindowLongPtr(Handle, GWL_EXSTYLE, (IntPtr)((ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW));
+        // Le fond transparent du compositeur ne suffit pas : la fenêtre WinUI garde une surface de redirection Win32,
+        // peinte en noir sous le XAML, qui cachait toute la vidéo (vu sur une vraie carte graphique, pas en CI). Le
+        // cadre DWM étendu à toute la fenêtre rend cette surface transparente ; seul le XAML reste visible.
+        var glass = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+        DwmExtendFrameIntoClientArea(Handle, ref glass);
 
         video.BoundsChanged += Follow;
         video.Minimized += m => { if (!closed) { if (m) AppWindow.Hide(); else { AppWindow.Show(); Follow(); } } };
