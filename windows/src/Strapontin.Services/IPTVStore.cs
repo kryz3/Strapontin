@@ -716,9 +716,15 @@ public sealed class IPTVStore : Observable
     readonly Dictionary<string, Task> loadingEpisodes = [];
 
     /// Épisodes d'une série : get_series_info à l'ouverture (Xtream), sinon les lignes de la playlist.
+    /// Versions dont la liste d'épisodes n'a pas pu être lue (date de l'échec), pour la redemander.
+    readonly Dictionary<string, DateTime> episodesFailed = [];
+
+    /// Une demande ratée (serveur lent, coupure) ne bloque pas la série jusqu'au relancement : on redemande
+    /// après un court délai, et deux demandes simultanées pour la même version n'en font qu'une.
     public Task LoadEpisodes(VODRef r)
     {
-        if (episodes.ContainsKey(r.Id)) return Task.CompletedTask;
+        if (episodes.ContainsKey(r.Id) && !(episodesFailed.TryGetValue(r.Id, out var failed) && DateTime.UtcNow - failed > TimeSpan.FromSeconds(15)))
+            return Task.CompletedTask;
         if (loadingEpisodes.TryGetValue(r.Id, out var t)) return t;
         t = LoadEpisodesNow(r);
         loadingEpisodes[r.Id] = t;
@@ -731,14 +737,27 @@ public sealed class IPTVStore : Observable
         {
             if (r.Stream is { } sid && r.Kind == IPTVKind.Series && XtreamPlaylist is { } p && XtreamAccount is { } account)
             {
-                try
+                for (var attempt = 0; attempt < 2; attempt++)
                 {
-                    var d = await Text(account.Api("get_series_info", new() { ["series_id"] = sid.ToString() }), p);
-                    await UiThread.Switch();
-                    episodes[r.Id] = XtreamParser.Episodes(d, account);
-                    return;
+                    if (attempt > 0) await Task.Delay(1500);
+                    try
+                    {
+                        var d = await Text(account.Api("get_series_info", new() { ["series_id"] = sid.ToString() }), p);
+                        var list = XtreamParser.Episodes(d, account);
+                        await UiThread.Switch();
+                        if (list.Count > 0)
+                        {
+                            episodes[r.Id] = list;
+                            episodesFailed.Remove(r.Id);
+                            return;
+                        }
+                    }
+                    catch (Exception) { await UiThread.Switch(); }
                 }
-                catch (Exception) { await UiThread.Switch(); }
+                // échec : liste vide pour l'affichage, mais notée pour être redemandée
+                if (!episodes.TryGetValue(r.Id, out var had) || had.Count == 0) episodes[r.Id] = [];
+                episodesFailed[r.Id] = DateTime.UtcNow;
+                return;
             }
             episodes[r.Id] = vodLookup.Episodes(r).Select(e => e.Url is { } u && e.Season is { } s && e.Episode is { } n
                 ? new VODEpisode(e.Id, s, n, $"Épisode {n}", null, null, null, u) : null).OfType<VODEpisode>().ToList();

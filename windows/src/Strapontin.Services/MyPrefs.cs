@@ -129,7 +129,7 @@ public sealed class MyPrefs : Observable
         {
             if (t.Audio?.Language is { } a) parts.Add($"audio {a}");
             if (t.Subtitle?.Language is { } s) parts.Add($"sous-titres {s}");
-            else if (t.Subtitle == null && t.Audio != null) parts.Add("sans sous-titres");
+            else if (t.SubtitleOff == true) parts.Add("sans sous-titres");
         }
         if (parts.Count == 0) return null;
         return (kind == MediaKind.Tv ? "Pour cette série : " : "Pour ce film : ") + string.Join(" · ", parts);

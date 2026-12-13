@@ -34,8 +34,9 @@ public static class IPTVVOD
             parts.Add(tag is "TRUEFRENCH" or "FRENCH" ? "VF" : tag);
             break;
         }
-        var (country, _) = IPTVCountry.StripPrefix(name);
-        if (parts.Count < 2 && country is { } c) parts.Add(IPTVCountry.Flag(c));
+        // le pays en tête (« FR| », « IT| », drapeau) ; « EN| » n'est pas un pays mais l'anglais : sans quoi deux
+        // versions ne se distinguent pas et le choix d'une version ne peut pas être retenu
+        if (parts.Count < 2 && IPTVCountry.PrefixCountry(name) is { } c) parts.Add(c == "EN" ? "EN" : IPTVCountry.Flag(c));
         return parts.Count == 0 ? "Standard" : string.Join(" · ", parts);
     }
 
@@ -70,15 +71,36 @@ public sealed class SeriesStreams : Observable
     /// Toutes les versions de la série chez le fournisseur (FR, VOSTFR, 4K…), la meilleure d'abord.
     public IReadOnlyList<VODRef> Refs => refs;
 
+    bool retrying;
+
     public async Task Load(int tmdbId, IEnumerable<string> titles, int? year)
     {
-        if (@ref != null) return;
-        var all = IPTVVOD.Find(MediaKind.Tv, tmdbId, titles, year);
-        if (all.Count == 0) return;
-        refs = all;
-        @ref = all[0];
-        await IPTVStore.Shared.LoadEpisodes(all[0]);
-        Raise(nameof(Ref));
+        await UiThread.Switch();
+        if (refs.Count == 0)
+        {
+            var all = IPTVVOD.Find(MediaKind.Tv, tmdbId, titles, year);
+            if (all.Count == 0) return;
+            refs = all;
+            @ref = all[0];
+            Raise(nameof(Ref));
+        }
+        // la version préférée d'abord, puis les autres langues : un épisode absent de l'une (ou une version
+        // dont le serveur ne répond pas) se trouve dans une autre
+        var store = IPTVStore.Shared;
+        foreach (var r in refs.ToList()) { await store.LoadEpisodes(r); await UiThread.Switch(); Raise(nameof(Ref)); }
+        VODRef? Found() => refs.FirstOrDefault(r => (store.Episodes.GetValueOrDefault(r.Id)?.Count ?? 0) > 0);
+        if (Found() == null && !retrying)
+        {
+            // aucune version n'a répondu : un nouvel essai un peu plus tard
+            retrying = true;
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(20));
+                foreach (var r in refs.ToList()) { await store.LoadEpisodes(r); await UiThread.Switch(); Raise(nameof(Ref)); }
+            }
+            finally { retrying = false; }
+        }
+        if (Found() is { } first && first.Id != @ref?.Id) { @ref = first; Raise(nameof(Ref)); }
     }
 
     /// Un épisode dans une version précise (ses épisodes sont demandés au besoin).
@@ -88,6 +110,12 @@ public sealed class SeriesStreams : Observable
         return IPTVStore.Shared.Episodes.GetValueOrDefault(r.Id)?.FirstOrDefault(e => e.Season == season && e.Episode == episode);
     }
 
-    public VODEpisode? Episode(int season, int episode) =>
-        @ref is { } r ? IPTVStore.Shared.Episodes.GetValueOrDefault(r.Id)?.FirstOrDefault(e => e.Season == season && e.Episode == episode) : null;
+    /// L'épisode dans la version retenue, sinon dans n'importe quelle autre version de la série.
+    public VODEpisode? Episode(int season, int episode)
+    {
+        var store = IPTVStore.Shared;
+        foreach (var r in (@ref is { } x ? new[] { x } : []).Concat(refs))
+            if (store.Episodes.GetValueOrDefault(r.Id)?.FirstOrDefault(e => e.Season == season && e.Episode == episode) is { } found) return found;
+        return null;
+    }
 }
