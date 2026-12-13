@@ -191,7 +191,7 @@ static class FicheUi
             Child = K.H(8, K.Spinner(14), K.Text("Catalogue en chargement…", 13, FontWeights.Medium, Theme.White(0.75))),
             Padding = new Thickness(14, 8, 14, 8), CornerRadius = new CornerRadius(100), Background = Theme.White(0.1),
             VerticalAlignment = VerticalAlignment.Center,
-        }.Tip("Le catalogue des films et séries en streaming se charge : le bouton de lecture apparaîtra s'il y a ce titre.");
+        }.Capsule().Tip("Le catalogue des films et séries en streaming se charge : le bouton de lecture apparaîtra s'il y a ce titre.");
     }
 
     public static Border DownloadPill(double? progress, string label)
@@ -204,7 +204,7 @@ static class FicheUi
             Child = K.H(10, spinner, K.Text(label, 15, FontWeights.SemiBold)),
             Padding = new Thickness(22, 11, 22, 11), CornerRadius = new CornerRadius(100), Background = Theme.White(0.14),
             BorderBrush = Theme.White(0.15), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center,
-        };
+        }.Capsule();
     }
 
     // MARK: choix par titre

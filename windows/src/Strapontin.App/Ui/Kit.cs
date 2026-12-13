@@ -153,6 +153,27 @@ static class K
 
     public static Rectangle Fill(Brush b) => new() { Fill = b };
 
+    /// Forme de pilule : rayon = moitié de la hauteur réelle. Un CornerRadius plus grand que l'élément (100, par
+    /// exemple) n'est pas ramené au demi-côté comme en CSS : WinUI le réduit axe par axe, ce qui donne des coins
+    /// elliptiques, et un bouton large prend une forme d'ellipse aplatie.
+    public static T Capsule<T>(this T e) where T : FrameworkElement
+    {
+        void Apply()
+        {
+            var r = new CornerRadius(Math.Max(0, Math.Min(e.ActualHeight, e.ActualWidth) / 2));
+            switch (e)
+            {
+                case Control c: c.CornerRadius = r; break;
+                case Border b: b.CornerRadius = r; break;
+                case Grid g: g.CornerRadius = r; break;
+                case StackPanel s: s.CornerRadius = r; break;
+            }
+        }
+        Apply();
+        e.SizeChanged += (_, _) => Apply();
+        return e;
+    }
+
     /// Bouton sans décor : tout son contenu est cliquable.
     public static Button Plain(UIElement content, Action action)
     {
@@ -198,7 +219,7 @@ static class K
         b.Resources["ButtonBackgroundPointerOver"] = Theme.White(0.28);
         b.Resources["ButtonBackgroundPressed"] = Theme.White(0.35);
         b.Click += (_, _) => action();
-        return b;
+        return b.Capsule();
     }
 
     public static StackPanel Label(string text, string glyph, double size = 12, FontWeight? weight = null, Brush? color = null) =>

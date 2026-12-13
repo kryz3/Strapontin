@@ -213,7 +213,7 @@ sealed class LivePage : Grid
     /// Champ de recherche compact (la frappe ne fige jamais l'interface : recherche hors du fil principal).
     FrameworkElement SearchField()
     {
-        var box = new TextBox { PlaceholderText = Prompt, Text = query, Width = 320, CornerRadius = new CornerRadius(18), FontSize = 14 };
+        var box = new TextBox { PlaceholderText = Prompt, Text = query, Width = 320, FontSize = 14 }.Capsule();
         box.TextChanged += (_, _) =>
         {
             if (box.Text == query) return;

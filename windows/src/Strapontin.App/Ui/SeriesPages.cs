@@ -685,8 +685,8 @@ static partial class Pages
         UIElement Note(string s) => new Border
         {
             Child = K.Text(s, 14, FontWeights.Medium, Theme.White(0.75)), Padding = new Thickness(18, 11, 18, 11),
-            CornerRadius = new CornerRadius(100), Background = Theme.White(0.1),
-        };
+            Background = Theme.White(0.1),
+        }.Capsule();
         switch (status)
         {
             case EpisodeStatus.Owned:

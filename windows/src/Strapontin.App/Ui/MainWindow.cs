@@ -161,7 +161,7 @@ sealed class MainWindow : Window
             Child = items, Padding = new Thickness(3), CornerRadius = new CornerRadius(100),
             Background = new SolidColorBrush(Color.FromArgb(0xB0, 0x2A, 0x26, 0x28)), BorderBrush = Theme.White(0.12), BorderThickness = new Thickness(0.5),
             Shadow = new ThemeShadow(), Translation = new System.Numerics.Vector3(0, 0, 24),
-        };
+        }.Capsule();
         var host = new Grid { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 10, 0, 0) };
         host.Children.Add(capsule);
 
@@ -201,7 +201,7 @@ sealed class MainWindow : Window
                 {
                     Child = K.Text(n.ToString(), 10, FontWeights.Bold), Background = Theme.AccentBrush, CornerRadius = new CornerRadius(100),
                     Padding = new Thickness(5, 1, 5, 1), VerticalAlignment = VerticalAlignment.Center,
-                });
+                }.Capsule());
             label = h;
         }
         var b = new Button
@@ -215,7 +215,7 @@ sealed class MainWindow : Window
         b.Resources["ButtonForegroundPointerOver"] = fg;
         if (tip != null) b.Tip(tip);
         b.Click += (_, _) => Nav.Shared.Select(t);
-        return b;
+        return b.Capsule();
     }
 
     /// La roue dentée : les réglages et les pages sans onglet (le menu « Aller » et « Fichier » du Mac).
@@ -246,7 +246,7 @@ sealed class MainWindow : Window
             if (AppUpdater.Available) m.Items.Add(KCards.Item("Rechercher les mises à jour…", () => _ = AppUpdater.Shared.CheckForUpdates(true)));
             m.ShowAt(b);
         };
-        return b;
+        return b.Capsule();
     }
 
     /// Le raccourci affiché à droite de l'élément de menu (il est géré par la fenêtre).
@@ -298,12 +298,12 @@ sealed class MainWindow : Window
         return r;
     }
 
-    static Border Pill(UIElement content) => new()
+    static Border Pill(UIElement content) => new Border
     {
-        Child = content, Padding = new Thickness(16, 9, 16, 9), CornerRadius = new CornerRadius(100), MaxWidth = 720,
+        Child = content, Padding = new Thickness(16, 9, 16, 9), MaxWidth = 720,
         Background = new SolidColorBrush(Color.FromArgb(0xE6, 0x2A, 0x26, 0x28)), BorderBrush = Theme.White(0.1), BorderThickness = new Thickness(0.5),
         HorizontalAlignment = HorizontalAlignment.Center,
-    };
+    }.Capsule();
 
     // MARK: clavier, souris, glisser-déposer
 

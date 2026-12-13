@@ -288,8 +288,7 @@ sealed class NextEpisodeCard : UserControl
         if (label is FrameworkElement fe) { fe.Margin = new Thickness(14, 8, 14, 8); fe.HorizontalAlignment = HorizontalAlignment.Center; }
         if (primary && label is TextBlock t) t.Foreground = Theme.Black(1);
         grid.Children.Add(label);
-        var b = K.Plain(new Border { Child = grid, CornerRadius = new CornerRadius(100) }, action);
-        b.CornerRadius = new CornerRadius(100);
+        var b = K.Plain(new Border { Child = grid }.Capsule(), action).Capsule();
         b.AllowFocusOnInteraction = false;
         return b;
     }

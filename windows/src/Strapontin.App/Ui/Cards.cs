@@ -248,7 +248,7 @@ static partial class KCards
         b.Resources["ButtonForegroundPressed"] = Theme.White(0.9);
         Motion.HoverScale(b, b, 1.04f);
         b.Click += (_, _) => action();
-        return b;
+        return b.Capsule();
     }
 
     /// Bouton rond translucide (Infos, Ma liste, flèches du grand visuel).
@@ -273,7 +273,7 @@ static partial class KCards
         b.Resources["ButtonBackgroundPointerOver"] = filled ? Theme.Brush(Color.FromArgb(255, 0xC8, 0x1A, 0x38)) : Theme.White(0.18);
         b.Resources["ButtonForegroundPointerOver"] = Theme.White(1);
         b.Click += (_, _) => action();
-        return b;
+        return b.Capsule();
     }
 
     /// « Film · 2024 · Science-fiction · 2 h 46 » + badges techniques.
