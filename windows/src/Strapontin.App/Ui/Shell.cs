@@ -27,11 +27,15 @@ static class Shell
         catch (Exception) { }
     }
 
+    public static XamlRoot? MainRoot => AppWindows.Main?.Content?.XamlRoot;
+
     public sealed record Choice(string Label, Action Action, bool Destructive = false);
 
     /// Une question avec jusqu'à deux choix, plus « Annuler » (ou le texte de `cancel`).
     public static async Task Ask(XamlRoot? root, string title, string message, IReadOnlyList<Choice> choices, string cancel = "Annuler")
     {
+        // l'élément d'origine a pu être reconstruit entre-temps (carte d'un téléchargement en cours) : fenêtre principale
+        root ??= MainRoot;
         if (root == null) return;
         var d = new ContentDialog
         {
@@ -54,6 +58,7 @@ static class Shell
     /// Un simple message (« Supprimé : 4,2 Go libérés. »).
     public static async Task Tell(XamlRoot? root, string title, string? message = null)
     {
+        root ??= MainRoot;
         if (root == null) return;
         var d = new ContentDialog { XamlRoot = root, Title = title, CloseButtonText = "OK", RequestedTheme = ElementTheme.Dark };
         if (message != null) d.Content = new TextBlock { Text = message, TextWrapping = TextWrapping.WrapWholeWords, MaxWidth = 440 };
@@ -106,7 +111,7 @@ static class Shell
             return Ask(root, $"Retirer « {e.Title} » des téléchargements ?", "Le partage s'arrête ; les fichiers restent sur le disque.",
                 [new("Retirer (garder le film dans la bibliothèque)", () => DownloadsModel.Shared.Cancel(ids, false))], "Ne rien faire");
         return Ask(root, $"Annuler le téléchargement de « {e.Title} » ?", "Les fichiers effacés ne vont pas à la corbeille.",
-            [new("Annuler et effacer ce qui est téléchargé", () => DownloadsModel.Shared.Cancel(ids, true), true),
-             new("Arrêter mais garder les fichiers", () => DownloadsModel.Shared.Cancel(ids, false))], "Ne rien faire");
+            [new("Tout effacer", () => DownloadsModel.Shared.Cancel(ids, true), true),
+             new("Garder les fichiers", () => DownloadsModel.Shared.Cancel(ids, false))], "Ne rien faire");
     }
 }

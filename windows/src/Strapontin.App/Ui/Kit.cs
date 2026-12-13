@@ -327,7 +327,21 @@ sealed class Reactive : ContentControl
         };
     }
 
-    public void Rebuild() => Content = build();
+    bool deferred;
+
+    /// Pas pendant qu'un menu contextuel est ouvert (les boîtes et les flyouts, eux, contiennent parfois des zones à jour) : reconstruire retirerait l'élément d'où le menu est parti (la
+    /// carte d'un téléchargement, rafraîchie à chaque relevé), et le menu se fermerait sans exécuter l'élément cliqué.
+    public void Rebuild()
+    {
+        if (XamlRoot is { } root && Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(p => p.Child is MenuFlyoutPresenter))
+        {
+            if (deferred) return;
+            deferred = true;
+            UiThread.After(TimeSpan.FromMilliseconds(300), () => { deferred = false; Rebuild(); });
+            return;
+        }
+        Content = build();
+    }
 
     public static (INotifyPropertyChanged, string[]) On(INotifyPropertyChanged source, params string[] properties) => (source, properties);
 }

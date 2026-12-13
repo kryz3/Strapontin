@@ -305,6 +305,7 @@ static class AttachDialog
 {
     public static async Task Show(XamlRoot? root, DownloadEntry entry)
     {
+        root ??= Shell.MainRoot;
         if (root == null) return;
         var guess = TorrentGuess.Parse(entry.Torrents.FirstOrDefault()?.Name ?? "");
         var link = DownloadsModel.Shared.Book[entry.Torrents.FirstOrDefault()?.Hash ?? ""];

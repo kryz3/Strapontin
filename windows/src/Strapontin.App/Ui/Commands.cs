@@ -43,6 +43,7 @@ static class Commands
 
     static async Task Destination(XamlRoot? root, List<string> links, List<string> files)
     {
+        root ??= Shell.MainRoot;
         if (root == null) return;
         var folders = AppSettings.Shared.Folders;
         var box = new ComboBox { MinWidth = 300 };

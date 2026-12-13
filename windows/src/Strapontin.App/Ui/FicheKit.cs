@@ -414,6 +414,7 @@ static class FicheUi
     /// Même liste de versions, en boîte de dialogue, pour les fiches de la bibliothèque (autre qualité, saisons).
     public static async Task VersionsDialog(XamlRoot? root, Media media)
     {
+        root ??= Shell.MainRoot;
         if (root == null) return;
         var tracker = TrackerModel.Shared;
         var body = K.V(10, K.Spinner(20));
@@ -446,6 +447,7 @@ static class FicheUi
 
     public static async Task MatchDialog(XamlRoot? root, LibraryItem item)
     {
+        root ??= Shell.MainRoot;
         if (root == null) return;
         var query = new TextBox { Text = item.Title, PlaceholderText = "Titre" };
         var year = new TextBox { Text = item.Year?.ToString() ?? "", PlaceholderText = "Année", Width = 80 };

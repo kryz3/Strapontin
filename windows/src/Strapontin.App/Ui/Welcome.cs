@@ -16,6 +16,7 @@ static class Welcome
 
     public static async Task Show(XamlRoot? root)
     {
+        root ??= Shell.MainRoot;
         if (root == null) return;
         var step = 0;
         var body = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, Height = 330 };

@@ -165,8 +165,14 @@ sealed class MainWindow : Window
         var host = new Grid { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 10, 0, 0) };
         host.Children.Add(capsule);
 
+        // la liste des téléchargements change à chaque relevé de Transmission : reconstruire la barre à chaque fois
+        // retirait la roue dentée et fermait son menu avant qu'on ait pu cliquer un élément
+        string? shown = null;
         void Build()
         {
+            var key = $"{nav.Tab}|{IPTVStore.Shared.Configured}|{DownloadsModel.Shared.VisibleEntries().Count(e => !e.IsDone)}";
+            if (key == shown) return;
+            shown = key;
             items.Children.Clear();
             items.Children.Add(TabButton(TopTab.Search, null, Icons.Search, "Recherche (Ctrl+F)"));
             // façon Netflix : l'accueil, la découverte, les films, les séries, sa liste ; le direct à part
