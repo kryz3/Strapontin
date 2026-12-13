@@ -30,4 +30,10 @@ public static class Secrets
     /// Indexeur de la copie personnelle (jamais dans une release publique).
     public static (string? Url, string? Path, string? Key) Indexer =>
         (M("StrapontinIndexerURL"), M("StrapontinIndexerPath"), M("StrapontinIndexerKey"));
+
+    /// Sites publics à brancher au premier lancement (noms de définitions Prowlarr séparés par des virgules), copie
+    /// personnelle seulement ; DEFAULT_SITES dans l'environnement sert de repli pendant le développement.
+    public static IReadOnlyList<string> DefaultSites =>
+        (M("StrapontinDefaultSites") ?? Env("DEFAULT_SITES"))
+        .Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct().ToList();
 }

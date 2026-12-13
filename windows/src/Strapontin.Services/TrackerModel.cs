@@ -621,7 +621,46 @@ public sealed class TrackerModel : Observable
         Raise(nameof(Follows));
     }
 
-    public void Start() => RestartLoop();
+    public void Start()
+    {
+        RestartLoop();
+        _ = AdoptDefaultSites();
+    }
+
+    /// Sites par défaut de la copie personnelle (Secrets.DefaultSites) : chacun est branché une seule fois, dans
+    /// l'ordre donné ; un site retiré ensuite dans les réglages ne revient pas. Sans réseau, il sera réessayé au
+    /// lancement suivant.
+    async Task AdoptDefaultSites()
+    {
+        var wanted = Secrets.DefaultSites;
+        if (wanted.Count == 0) return;
+        await UiThread.Switch();
+        var done = Defaults.Get<List<string>>("defaultSitesAdopted") ?? [];
+        foreach (var id in wanted)
+        {
+            if (done.Contains(id)) continue;
+            if (HasSite(id)) { done.Add(id); Defaults.Set("defaultSitesAdopted", done); continue; }
+            // sans nom : il prend celui de la définition une fois chargée
+            var ix = new IndexerConfig { Kind = IndexerKind.Site, Name = "", Enabled = true };
+            indexers.Add(ix);
+            SaveIndexers();
+            try
+            {
+                await LoadDefinition(ix.Id, id);
+                await UiThread.Switch();
+                done.Add(id);
+                Defaults.Set("defaultSitesAdopted", done);
+                Journal($"site par défaut branché : {id}");
+            }
+            catch (Exception e)
+            {
+                await UiThread.Switch();
+                RemoveIndexer(ix.Id);
+                Journal($"site par défaut {id} : {e.Message}");
+            }
+        }
+        Raise(nameof(Indexers));
+    }
 
     void RestartLoop()
     {

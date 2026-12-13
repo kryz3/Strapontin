@@ -44,6 +44,7 @@
     <AssemblyMetadata Include="StrapontinIndexerURL" Value="$(INDEXER_URL)" Condition="'$(INDEXER_URL)' != ''" />
     <AssemblyMetadata Include="StrapontinIndexerPath" Value="$(INDEXER_API_PATH)" Condition="'$(INDEXER_API_PATH)' != ''" />
     <AssemblyMetadata Include="StrapontinIndexerKey" Value="$(INDEXER_API_KEY)" Condition="'$(INDEXER_API_KEY)' != ''" />
+    <AssemblyMetadata Include="StrapontinDefaultSites" Value="$(DEFAULT_SITES)" Condition="'$(DEFAULT_SITES)' != ''" />
   </ItemGroup>
 
   <ItemGroup>

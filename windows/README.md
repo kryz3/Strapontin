@@ -53,7 +53,9 @@ Deux éléments ne sont pas dans le dépôt :
 Le workflow `.github/workflows/windows.yml` fait toutes ces étapes. Il sert de référence.
 
 Les clés se passent en variables d'environnement au moment de la compilation : `TMDB_API_KEY`, et pour ta propre
-copie `INDEXER_URL` / `INDEXER_API_KEY`. Elles ne sont jamais versionnées. Une copie compilée sans
+copie `INDEXER_URL` / `INDEXER_API_KEY`, et `DEFAULT_SITES` (noms de définitions Prowlarr séparés par des virgules,
+branchés comme sources au premier lancement, dans cet ordre). Elles ne sont jamais versionnées, et une compilation en
+CI les ignore. Une copie compilée sans
 `STRAPONTIN_FEED_REPOSITORY` ni `STRAPONTIN_UPDATE_PUBLIC_KEY` n'active pas les mises à jour intégrées.
 
 Pour lancer la lecture directement : `Strapontin.exe --play a.mkv b.mkv`. Contrôles sans fenêtre : `--selftest
