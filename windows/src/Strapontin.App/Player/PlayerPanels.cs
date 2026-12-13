@@ -135,7 +135,46 @@ sealed class TracksPanel : UserControl
     }
 
     /// « Sous-titres en ligne » : ceux de la vidéo d'abord, sinon OpenSubtitles, meilleur choix pris d'un clic.
+    /// Les langues proposées pour les sous-titres en ligne.
+    public static readonly (string Code, string Name)[] OnlineLanguages =
+    [
+        ("fr", "Français"), ("en", "Anglais"), ("es", "Espagnol"), ("de", "Allemand"), ("it", "Italien"),
+        ("pt", "Portugais"), ("pt-br", "Portugais (Brésil)"), ("nl", "Néerlandais"), ("ar", "Arabe"),
+        ("ru", "Russe"), ("ja", "Japonais"), ("ko", "Coréen"), ("zh-cn", "Chinois"),
+    ];
+
+    public static string LanguageName(string code) =>
+        OnlineLanguages.FirstOrDefault(l => l.Code == code.ToLowerInvariant()).Name ?? code.ToUpperInvariant();
+
+    /// Change la langue des sous-titres cherchés en ligne pour ce titre (gardée pour les épisodes suivants).
+    UIElement LanguagePicker()
+    {
+        var current = s.OnlineSubtitleLanguage;
+        var menu = new MenuFlyout();
+        foreach (var (code, name) in OnlineLanguages)
+        {
+            var item = new ToggleMenuFlyoutItem { Text = name, IsChecked = code == current };
+            item.Click += (_, _) => s.SearchSubtitles(code);
+            menu.Items.Add(item);
+        }
+        var pick = new DropDownButton
+        {
+            Content = K.Text(LanguageName(current), 12, FontWeights.SemiBold), Flyout = menu,
+            Background = Theme.White(0), BorderThickness = new Thickness(0), Padding = new Thickness(6, 2, 6, 2),
+        };
+        var label = K.Text("Langue", 12, color: Theme.Secondary);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        return K.H(6, label, pick).Pad(10, 6, 10, 0)
+            .Tip("Change la langue des sous-titres cherchés en ligne pour ce titre (gardée pour les épisodes suivants).");
+    }
+
     UIElement Online()
+    {
+        var body = OnlineBody();
+        return m.OnlineSubs is OnlineSubs.Searching ? body : K.V(0, LanguagePicker(), body);
+    }
+
+    UIElement OnlineBody()
     {
         switch (m.OnlineSubs)
         {

@@ -292,6 +292,16 @@ public sealed partial class PlayerSession
     /// « Chercher quand même en ligne » : la piste de la vidéo ne convient pas.
     public void SearchSubtitlesOnline() => SearchSubtitles([WantedOnlineLanguage], autoPick: true);
 
+    /// Choix de la langue dans le menu : retenue pour ce titre (épisodes suivants compris), puis recherche.
+    public void SearchSubtitles(string language)
+    {
+        if (CurrentTitle?.MediaKey is { } k) OnlineSubtitlePref.Set(k, language);
+        SearchSubtitles([language], autoPick: true);
+    }
+
+    /// La langue des sous-titres en ligne pour ce titre (« fr », « en »…).
+    public string OnlineSubtitleLanguage => WantedOnlineLanguage;
+
     string WantedOnlineLanguage
     {
         get
@@ -345,7 +355,7 @@ public sealed partial class PlayerSession
             await UiThread.Switch();
             Model.OnlineSubs = r.Count == 0
                 ? new OnlineSubs.Message($"Aucun sous-titre trouvé en {string.Join(", ", langs)}.")
-                : new OnlineSubs.Results(r.Take(autoPick ? 1 : 15).ToList());
+                : new OnlineSubs.Results(r.Take(1).ToList());
             if (autoPick && r.Count > 0) PickOnlineSubtitle(r[0].Id, r[0]);
         }
         catch (Exception ex)
@@ -417,7 +427,18 @@ public sealed partial class PlayerSession
     /// de piste dans cette langue : on va chercher les mêmes tout seul.
     void RestoreOnlineSubtitles(List<Track> tracks)
     {
-        if (CurrentTitle?.MediaKey is not { } k || OnlineSubtitlePref.Get(k) is not { } lang) return;
+        if (CurrentTitle?.MediaKey is not { } k) return;
+        if (OnlineSubtitlePref.Get(k) is not { } lang)
+        {
+            // rien de choisi : une vidéo sans aucun sous-titre, dont le son n'est pas dans la langue voulue
+            // (VO anglaise sans sous-titres, courant) → on va chercher les sous-titres en ligne tout de suite
+            var want = WantedOnlineLanguage;
+            var hasSubs = tracks.Any(x => x.Type == "sub");
+            var audios = tracks.Where(x => x.Type == "audio").ToList();
+            var audioOK = audios.Any(x => OnlineSubtitlePref.Same(want, x.Traits.Language));
+            if (!hasSubs && audios.Count > 0 && !audioOK) SearchSubtitles([want], autoPick: true);
+            return;
+        }
         if (EmbeddedSubtitle(lang, tracks) is { } t)
         {
             if (!t.Selected)
