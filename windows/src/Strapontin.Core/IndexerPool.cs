@@ -73,8 +73,27 @@ public sealed class IndexerPool(IReadOnlyList<IndexerPool.Entry> entries)
         return s.Search(query, cats, limit);
     });
 
-    public Task<List<TorznabItem>> SearchMovie(string title, int? year, int? tmdbId, string? imdbId) =>
-        Gather(s => s.SearchMovie(title, year, tmdbId, imdbId));
+    public IReadOnlyList<string> Names => [.. Entries.Select(e => e.Name)];
+
+    /// `otherTitles` : le titre français d'un film étranger, etc. Les sites qui nomment leurs releases dans leur langue
+    /// ne trouvent rien avec le seul titre original.
+    public Task<List<TorznabItem>> SearchMovie(string title, int? year, int? tmdbId, string? imdbId, IEnumerable<string>? otherTitles = null)
+    {
+        var seen = new HashSet<string> { title.ToLowerInvariant() };
+        var others = (otherTitles ?? []).Where(x => x.Length > 0 && seen.Add(x.ToLowerInvariant())).ToList();
+        return Gather(async s =>
+        {
+            var all = await s.SearchMovie(title, year, tmdbId, imdbId);
+            var ids = all.Select(x => x.Id).ToHashSet();
+            foreach (var other in others)
+            {
+                List<TorznabItem> more;
+                try { more = await s.SearchMovie(other, year, null, null); } catch (Exception) { continue; }
+                foreach (var it in more) if (ids.Add(it.Id)) all.Add(it);
+            }
+            return all;
+        });
+    }
 
     public Task<List<TorznabItem>> SearchTV(string title, IEnumerable<string>? otherTitles, int? season, int? episode,
                                             string? imdbId, int? tvdbId = null)
@@ -90,24 +109,56 @@ public sealed class IndexerPool(IReadOnlyList<IndexerPool.Entry> entries)
         return e.Source.FetchTorrent(item);
     }
 
+    /// Au-delà, une source est laissée de côté pour cette recherche (les autres ne l'attendent pas indéfiniment).
+    public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(25);
+
+    public sealed class NoAnswer() : Exception("aucune réponse");
+    public sealed class SourceTimeout() : Exception("pas de réponse à temps");
+
+    /// Ce que chaque source a répondu à la dernière recherche (« Site : 12 en 1,3 s », « Site : échec (…) »), pour le journal.
+    public IReadOnlyList<string> Report { get; private set; } = [];
+
+    static async Task<T> WithTimeout<T>(TimeSpan limit, Func<Task<T>> op)
+    {
+        var work = op();
+        var done = await Task.WhenAny(work, Task.Delay(limit));
+        if (done != work) { _ = work.ContinueWith(x => _ = x.Exception, TaskScheduler.Default); throw new SourceTimeout(); }
+        return await work;
+    }
+
     async Task<List<TorznabItem>> Gather(Func<IIndexerSource, Task<List<TorznabItem>>> op)
     {
         if (Entries.Count == 0) throw TorznabException.NoKey();
+        var limit = Timeout;
         var tasks = Entries.Select(async e =>
         {
-            try { return (e, (List<TorznabItem>?)await op(e.Source), (Exception?)null); }
-            catch (Exception ex) { return (e, null, ex); }
+            var t0 = System.Diagnostics.Stopwatch.StartNew();
+            try { return (e, (List<TorznabItem>?)await WithTimeout(limit, () => op(e.Source)), (Exception?)null, t0.Elapsed.TotalSeconds); }
+            catch (Exception ex) { return (e, null, ex, t0.Elapsed.TotalSeconds); }
         }).ToList();
         var outcomes = await Task.WhenAll(tasks);
         var lists = new List<List<TorznabItem>>();
         var failed = new List<(string, string)>();
+        var lines = new List<string>();
         Exception? first = null;
-        foreach (var (e, items, ex) in outcomes)
+        foreach (var (e, items, ex, dt) in outcomes)
         {
-            if (items != null) lists.Add([.. items.Select(it => it with { SourceId = e.Id })]);
-            else { failed.Add((e.Name, ex!.Message)); first ??= ex; }
+            var took = string.Create(System.Globalization.CultureInfo.GetCultureInfo("fr-FR"), $" en {dt:0.0} s");
+            if (items != null)
+            {
+                lists.Add([.. items.Select(it => it with { SourceId = e.Id })]);
+                lines.Add($"{e.Name} : {items.Count}{took}");
+            }
+            else
+            {
+                var err = ex ?? new NoAnswer();
+                failed.Add((e.Name, err.Message));
+                lines.Add($"{e.Name} : échec ({err.Message}){took}");
+                first ??= err;
+            }
         }
         Failures = failed;
+        Report = lines;
         if (lists.Count == 0 && first != null) throw first;
         return Merge(lists);
     }

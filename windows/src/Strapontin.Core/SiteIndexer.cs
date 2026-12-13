@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
 
@@ -98,6 +100,7 @@ public sealed class SiteIndexer : IIndexerSource
         var kw = SiteFilters.Apply(definition.KeywordsFilters, keywords.Trim());
         v["Keywords"] = kw;
         v["Query.Keywords"] = kw;
+        v["Config.sitelink"] = Base.ToString();
         return v;
     }
 
@@ -106,15 +109,38 @@ public sealed class SiteIndexer : IIndexerSource
         if (definition.RequiresLogin) throw SiteIndexerException.NeedsLogin();
         if (definition.SearchMethod != "get") throw SiteIndexerException.UnsupportedMethod();
         var v = Values(keywords);
-        return Parse(await Get(SearchUrl(v)), v);
+        // plusieurs pages de recherche (page 2, ou une par catégorie) : les deux premières, sans doublon
+        var urls = new List<Uri>();
+        foreach (var p in definition.SearchPaths)
+        {
+            var u = SearchUrl(v, p);
+            if (!urls.Contains(u)) urls.Add(u);
+            if (urls.Count == 2) break;
+        }
+        var all = new List<TorznabItem>();
+        var ids = new HashSet<string>();
+        for (var n = 0; n < urls.Count; n++)
+        {
+            if (n > 0 && definition.RequestDelay > 0) await Task.Delay(TimeSpan.FromSeconds(Math.Min(definition.RequestDelay, 3)));
+            List<TorznabItem> items;
+            try
+            {
+                var body = await Get(urls[n]);
+                items = definition.ResponseJson ? ParseJson(body, v) : Parse(body, v);
+            }
+            catch (Exception) when (n > 0) { break; }
+            foreach (var it in items) if (ids.Add(it.Id)) all.Add(it);
+            if (items.Count == 0) break;
+        }
+        return all;
     }
 
-    internal Uri SearchUrl(Dictionary<string, string> v)
+    internal Uri SearchUrl(Dictionary<string, string> v, string? template = null)
     {
         // les mots-clés vont dans le chemin : on les encode avant de rendre le modèle
         var pathValues = new Dictionary<string, string>(v);
         foreach (var k in new[] { "Keywords", "Query.Keywords" }) if (v.TryGetValue(k, out var x)) pathValues[k] = Uri.EscapeDataString(x);
-        var path = SiteTemplate.Render(definition.SearchPath, pathValues).TrimStart('/');
+        var path = SiteTemplate.Render(template ?? definition.SearchPath, pathValues).TrimStart('/');
         var url = new Uri(Base, path);
         var inputs = definition.SearchInputs.Where(i => i.Key != "$raw")
             .Select(i => $"{Uri.EscapeDataString(i.Key)}={Uri.EscapeDataString(SiteTemplate.Render(i.Value, v))}").ToList();
@@ -150,7 +176,7 @@ public sealed class SiteIndexer : IIndexerSource
     {
         var doc = new HtmlParser().ParseDocument(html);
         var output = new List<TorznabItem>();
-        foreach (var row in doc.QuerySelectorAll(definition.RowsSelector))
+        foreach (var row in Css.All(doc, SiteTemplate.Render(definition.RowsSelector, values)))
         {
             var v = new Dictionary<string, string>(values);
             var ok = true;
@@ -171,26 +197,132 @@ public sealed class SiteIndexer : IIndexerSource
     static string? Field(SiteDefinition.Field f, IElement row, Dictionary<string, string> values)
     {
         string? raw = null;
-        if (f.Cases.Count > 0 && f.Selector is { } csel)
+        if (f.Cases.Count > 0 && f.Selector is { } csel0)
         {
-            if (row.QuerySelector(csel) is not { } el) return f.Default;
+            var csel = SiteTemplate.Render(csel0, values);
+            if (Css.First(row, csel) is not { } el) return Default(f, values);
             // la clé est un sélecteur : il vise l'élément lui-même ou l'un de ses enfants
-            raw = f.Cases.FirstOrDefault(c => c.Key == "*" || el.QuerySelector(c.Key) != null
-                                              || row.QuerySelectorAll(c.Key).Contains(el)).Value;
+            raw = f.Cases.FirstOrDefault(c => c.Key == "*" || Css.First(el, c.Key) != null
+                                              || Css.All(row, c.Key).Contains(el)).Value;
         }
-        else if (f.Selector is { } sel)
+        else if (f.Selector is { } sel0)
         {
-            if (row.QuerySelector(sel) is not { } el) return f.Default;
+            var sel = SiteTemplate.Render(sel0, values);
+            if (Css.First(row, sel) is not { } el) return Default(f, values);
             var copy = (IElement)el.Clone(true);
-            if (f.Remove is { } rm) foreach (var r in copy.QuerySelectorAll(rm).ToList()) r.Remove();
+            if (f.Remove is { } rm) foreach (var r in Css.All(copy, rm)) r.Remove();
             raw = f.Attribute is { } a ? copy.GetAttribute(a) ?? "" : copy.TextContent;
         }
         else if (f.Text is { } t) raw = SiteTemplate.Render(t, values);
-        if (raw == null) return f.Default;
+        if (raw == null) return Default(f, values);
         // le texte d'un élément garde les retours à la ligne et espaces du HTML : on les réduit, comme un navigateur
         var clean = string.Join(' ', raw.Split((char[])[' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries));
         return SiteFilters.Apply(f.Filters, clean, values).Trim();
     }
+
+    static string? Default(SiteDefinition.Field f, Dictionary<string, string> values) =>
+        f.Default is { } d ? SiteTemplate.Render(d, values) : null;
+
+    // lecture d'une réponse JSON (API)
+
+    internal List<TorznabItem> ParseJson(string body, Dictionary<string, string> values)
+    {
+        JsonNode? root;
+        try { root = JsonNode.Parse(body); } catch (JsonException) { throw TorznabException.NotTorznab(); }
+        // « $ » = la racine ; un filtre après (« $:has(…) ») n'est pas géré
+        var path = SiteTemplate.Render(definition.RowsSelector, values).Trim();
+        if (path.IndexOf(':') is var colon and >= 0) path = path[..colon];
+        if (path.StartsWith('$')) path = path[1..];
+        if (path.StartsWith('.')) path = path[1..];
+        var found = path.Length == 0 ? root : Lookup(path, root);
+        var list = found is JsonArray arr ? [.. arr] : found != null ? new List<JsonNode?> { found } : [];
+        var rows = new List<(JsonNode? Row, JsonNode? Parent)>();
+        foreach (var r in list)
+        {
+            if (definition.RowsAttribute is { } attr)
+            {
+                var child = Lookup(attr, r);
+                if (definition.RowsMultiple && child is JsonArray children) rows.AddRange(children.Select(c => (c, r)));
+                else if (child != null) rows.Add((child, r));
+            }
+            else rows.Add((r, null));
+        }
+        var output = new List<TorznabItem>();
+        foreach (var (row, parent) in rows)
+        {
+            var v = new Dictionary<string, string>(values);
+            var ok = true;
+            foreach (var f in definition.Fields)
+            {
+                if (JsonField(f, row, parent, v) is not { } value)
+                {
+                    if (!f.Optional && f.Name == "title") ok = false;
+                    continue;
+                }
+                v["Result." + f.Name] = value;
+            }
+            if (!ok || Item(v) is not { } item) continue;
+            // l'API d'un grand site répond une ligne factice quand il n'y a rien
+            if (item.InfoHash is { } h && h.All(c => c == '0')) continue;
+            output.Add(item);
+        }
+        return output;
+    }
+
+    static string? JsonField(SiteDefinition.Field f, JsonNode? row, JsonNode? parent, Dictionary<string, string> values)
+    {
+        string? raw = null;
+        if (f.Selector is { } sel0)
+        {
+            var sel = SiteTemplate.Render(sel0, values);
+            var value = sel.StartsWith("..") ? (parent == null ? null : Lookup(sel[2..], parent)) : Lookup(sel, row);
+            if (value == null || Text(value) is not { } text) return Default(f, values);
+            raw = f.Cases.Count > 0
+                ? f.Cases.FirstOrDefault(c => c.Key == text).Value ?? f.Cases.FirstOrDefault(c => c.Key == "*").Value
+                : text;
+        }
+        else if (f.Text is { } t) raw = SiteTemplate.Render(t, values);
+        if (raw == null) return Default(f, values);
+        return SiteFilters.Apply(f.Filters, raw, values).Trim();
+    }
+
+    /// « data.movies », « torrents.0.hash »…
+    internal static JsonNode? Lookup(string path, JsonNode? obj)
+    {
+        var cur = obj;
+        foreach (var key in path.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var k = key.Replace("[", "").Replace("]", "");
+            if (cur is JsonObject d) cur = d[k];
+            else if (cur is JsonArray a && int.TryParse(k, out var i) && i >= 0 && i < a.Count) cur = a[i];
+            else return null;
+        }
+        return cur;
+    }
+
+    static string? Text(JsonNode v)
+    {
+        if (v is not JsonValue jv) return null;
+        return jv.GetValueKind() switch
+        {
+            JsonValueKind.String => jv.GetValue<string>(),
+            JsonValueKind.Number => jv.ToJsonString(),
+            JsonValueKind.True => "true",
+            JsonValueKind.False => "false",
+            _ => null,
+        };
+    }
+
+    static readonly string[] PublicTrackers =
+    [
+        "udp://tracker.opentrackr.org:1337/announce", "udp://open.demonii.com:1337/announce",
+        "udp://tracker.torrent.eu.org:451/announce", "udp://exodus.desync.com:6969/announce",
+    ];
+
+    /// API qui ne donne que l'empreinte : on fabrique le magnet (comme Prowlarr), avec quelques trackers publics.
+    public static string Magnet(string hash, string name) =>
+        $"magnet:?xt=urn:btih:{hash.ToLowerInvariant()}&dn={Uri.EscapeDataString(name)}"
+        + string.Concat(PublicTrackers.Select(tr => "&tr=" + Uri.EscapeDataString(tr)));
 
     string? Absolute(string? s)
     {
@@ -213,7 +345,7 @@ public sealed class SiteIndexer : IIndexerSource
         if (R("categorydesc") is { } d && Newznab.Category(d) is { } dn) cats.Add(dn);
         var it = new TorznabItem
         {
-            Title = title, Guid = details ?? download ?? title, Size = R("size") is { } sz ? SiteFilters.Size(sz) : 0,
+            Title = title, Guid = download ?? details ?? title, Size = R("size") is { } sz ? SiteFilters.Size(sz) : 0,
             Categories = cats, DetailsUrl = details,
             Seeders = R("seeders") is { } se ? SiteFilters.Int(se) : null,
             Leechers = R("leechers") is { } le ? SiteFilters.Int(le) : null,
@@ -223,6 +355,11 @@ public sealed class SiteIndexer : IIndexerSource
             DownloadFactor = R("downloadvolumefactor") is { } f && double.TryParse(f, NumberStyles.Float, CultureInfo.InvariantCulture, out var fv) ? fv : null,
         };
         if (download != null && download.StartsWith("magnet:")) it.Magnet = download; else it.Link = download;
+        if (it.Magnet == null && (it.Link == null || it.Link == details) && R("infohash") is { Length: 40 or 32 } ih)
+        {
+            it.Magnet = Magnet(ih, title);
+            it.Link = null;
+        }
         it.InfoHash = R("infohash")?.ToLowerInvariant() ?? (it.Magnet is { } mg ? TorrentPayloadExt.InfoHashOfMagnet(mg) : null);
         if (it.Seeders is { } s && it.Leechers is { } l) it.Peers = s + l;
         return it;
@@ -239,9 +376,10 @@ public sealed class SiteIndexer : IIndexerSource
         if (definition.DownloadSelectors.Count > 0)
         {
             var doc = new HtmlParser().ParseDocument(await Get(url));
+            var v = Values("");
             foreach (var s in definition.DownloadSelectors)
             {
-                if (doc.QuerySelector(s.Css) is not { } el) continue;
+                if (Css.First(doc, SiteTemplate.Render(s.Css, v)) is not { } el) continue;
                 var raw = SiteFilters.Apply(s.Filters, s.Attribute is { } a ? el.GetAttribute(a) ?? "" : el.TextContent).Trim();
                 if (raw.Length == 0) continue;
                 if (raw.StartsWith("magnet:")) return new TorrentPayload.MagnetLink(raw);
@@ -266,4 +404,30 @@ public sealed class SiteIndexer : IIndexerSource
         var safe = string.Join("_", name.Split(['/', '\\', ':']));
         return new TorrentPayload.File(data, safe + ".torrent");
     }
+}
+
+/// Sélecteurs CSS des définitions : « :contains(texte) » (jQuery, courant chez Cardigann) est lu à part, AngleSharp ne le
+/// connaissant pas ; un sélecteur illisible ne trouve rien au lieu de faire échouer toute la recherche.
+static class Css
+{
+    static readonly System.Text.RegularExpressions.Regex Contains = new(@":contains\((?:""([^""]*)""|'([^']*)'|([^)]*))\)");
+
+    public static List<IElement> All(IParentNode node, string selector)
+    {
+        var texts = new List<string>();
+        var plain = Contains.Replace(selector, m =>
+        {
+            texts.Add(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value);
+            return "";
+        });
+        try
+        {
+            var found = node.QuerySelectorAll(plain).AsEnumerable();
+            foreach (var text in texts) found = found.Where(e => e.TextContent.Contains(text, StringComparison.Ordinal));
+            return [.. found];
+        }
+        catch (DomException) { return []; }
+    }
+
+    public static IElement? First(IParentNode node, string selector) => All(node, selector).FirstOrDefault();
 }

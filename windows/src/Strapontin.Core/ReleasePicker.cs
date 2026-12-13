@@ -55,6 +55,15 @@ public sealed record ReleaseInfo
                 info = info with { Title = t.Title, Year = t.Year, Season = s, Episode = null, IsSeasonPack = true };
             }
         }
+        // noms à la française des sites publics : « Série - Saison 3 FRENCH », « Série Saison 2 Episode 4 »
+        if (info.Season == null &&
+            FilenameParser.FirstMatch(@"(?i)(?:^|[\s._\-\[(])(?:saison|season)[\s._]?(\d{1,2})(?:[\s._\-]+(?:episode|épisode|ep|e)[\s._]?(\d{1,3}))?(?![\d])", releaseName) is { } fm)
+        {
+            var before = releaseName[..fm.Index].Trim(' ', '-', '.', '_', '[', '(');
+            var t = FilenameParser.Parse("/" + before.Replace("/", " ").Replace("\\", " ") + ".mkv");
+            int? ep = fm.Groups[2].Success ? int.Parse(fm.Groups[2].Value) : null;
+            info = info with { Title = t.Title, Year = t.Year, Season = int.Parse(fm.Groups[1].Value), Episode = ep, IsSeasonPack = ep == null };
+        }
         if (info.Season != null && info.Episode is { } e) info = info with { EpisodeEnd = EpisodeEndIn(releaseName, e) };
         // « Shogun.S01.1980 » : l'année juste après la saison dit de quelle série il s'agit
         if (info.Season != null && info.Year == null &&

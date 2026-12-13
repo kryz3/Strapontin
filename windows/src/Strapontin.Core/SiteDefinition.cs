@@ -27,10 +27,19 @@ public sealed class SiteDefinition
     /// Identifiant de catégorie du site → catégorie Newznab.
     public Dictionary<string, int> CategoryMap { get; } = [];
     public string SearchPath { get; }
+    /// Toutes les pages de recherche (pages 2, 3… ou une page par catégorie selon les sites).
+    public List<string> SearchPaths { get; } = [];
+    /// Pause demandée entre deux requêtes, en secondes.
+    public double RequestDelay { get; }
     public string SearchMethod { get; }
     public List<(string Key, string Value)> SearchInputs { get; } = [];
     public List<Filter> KeywordsFilters { get; }
     public string RowsSelector { get; }
+    /// Réponse en JSON (API) plutôt qu'en page HTML ; lignes alors désignées par un chemin (« data.movies »).
+    public bool ResponseJson { get; }
+    /// JSON : chaque ligne se déplie en ses éléments de ce champ (« torrents » d'un film), le parent restant lisible par « ..x ».
+    public string? RowsAttribute { get; }
+    public bool RowsMultiple { get; }
     public List<Field> Fields { get; } = [];
     public List<Selector> DownloadSelectors { get; } = [];
 
@@ -83,12 +92,20 @@ public sealed class SiteDefinition
         var paths = List(search.GetValueOrDefault("paths")).Select(Map).OfType<Dictionary<string, object?>>().ToList();
         SearchPath = (paths.Count > 0 ? Str(paths[0].GetValueOrDefault("path")) : Str(search.GetValueOrDefault("path")))
             ?? throw ParseException.Missing("search.paths");
+        SearchPaths.AddRange(paths.Select(x => Str(x.GetValueOrDefault("path"))).OfType<string>());
+        if (SearchPaths.Count == 0) SearchPaths.Add(SearchPath);
+        RequestDelay = double.TryParse(Str(root.GetValueOrDefault("requestDelay")), NumberStyles.Float, CultureInfo.InvariantCulture, out var delay) ? delay : 0;
         SearchMethod = (paths.Count > 0 ? Str(paths[0].GetValueOrDefault("method")) : null)?.ToLowerInvariant() ?? "get";
         var inputs = (paths.Count > 0 ? Map(paths[0].GetValueOrDefault("inputs")) : null) ?? Map(search.GetValueOrDefault("inputs")) ?? [];
         SearchInputs.AddRange(inputs.Select(kv => (kv.Key, Str(kv.Value))).Where(kv => kv.Item2 != null)
             .Select(kv => (kv.Key, kv.Item2!)).OrderBy(kv => kv.Key, StringComparer.Ordinal));
         KeywordsFilters = Filters(search.GetValueOrDefault("keywordsfilters"));
-        RowsSelector = Str(Map(search.GetValueOrDefault("rows"))?.GetValueOrDefault("selector")) ?? throw ParseException.Missing("search.rows");
+        var rows = Map(search.GetValueOrDefault("rows"));
+        RowsSelector = Str(rows?.GetValueOrDefault("selector")) ?? throw ParseException.Missing("search.rows");
+        var response = (paths.Count > 0 ? Map(paths[0].GetValueOrDefault("response")) : null) ?? Map(search.GetValueOrDefault("response"));
+        ResponseJson = Str(response?.GetValueOrDefault("type"))?.ToLowerInvariant() == "json";
+        RowsAttribute = Str(rows?.GetValueOrDefault("attribute"));
+        RowsMultiple = Str(rows?.GetValueOrDefault("multiple")) == "true";
         // l'ordre compte : un champ « text » peut reprendre un champ lu avant lui (ordre du fichier, gardé par le dictionnaire)
         foreach (var (name, raw) in Map(search.GetValueOrDefault("fields")) ?? [])
         {
@@ -172,6 +189,7 @@ public static class SiteTemplate
     /// Valeurs disponibles : « Keywords », « Query.Keywords », « Config.x », « Result.x »…
     public static string Render(string template, IReadOnlyDictionary<string, string> values)
     {
+        if (!template.Contains("{{")) return template;
         var tokens = new List<(bool IsTag, string Text)>();
         var rest = template;
         while (true)
@@ -192,29 +210,62 @@ public static class SiteTemplate
         return Block(tokens, ref i, values).Text;
     }
 
-    static string Value(string expr, IReadOnlyDictionary<string, string> v)
+    /// Vrai au sens des modèles : ni vide, ni « false », ni « 0 » (les cases à cocher valent « true » / « false »).
+    internal static bool Truthy(string v) => v.Length > 0 && v != "false" && v != "0";
+
+    /// Évalue une expression : « .Config.x », « "texte" », « (eq .A .B) », « and .A (not .B) », « or .A .B »…
+    public static string Eval(string expr, IReadOnlyDictionary<string, string> values)
     {
-        var e = expr.Trim();
-        if (e.Length >= 2 && e.StartsWith('"') && e.EndsWith('"')) return e[1..^1];
-        if (!e.StartsWith('.')) return "";
-        var key = e[1..];
-        return v.TryGetValue(key, out var x) ? x : key == "Keywords" && v.TryGetValue("Query.Keywords", out var q) ? q : "";
+        var atoms = Split(expr);
+        if (atoms.Count == 0) return "";
+        var head = atoms[0];
+        var args = atoms.Skip(1).Select(a => Atom(a, values)).ToList();
+        switch (head)
+        {
+            case "and": return args.FirstOrDefault(a => !Truthy(a)) ?? args.LastOrDefault() ?? "";
+            case "or": return args.FirstOrDefault(Truthy) ?? args.LastOrDefault() ?? "";
+            case "not": return Truthy(args.FirstOrDefault() ?? "") ? "false" : "true";
+            case "eq": return args.Count >= 2 && args.Skip(1).Contains(args[0]) ? "true" : "false";
+            case "ne": return args.Count >= 2 && args[0] != args[1] ? "true" : "false";
+            case "re_replace": return args.Count == 3 ? SiteFilters.ReReplace(args[0], args[1], args[2]) : "";
+            case "join": return args.FirstOrDefault() ?? "";   // listes (catégories) : pas gérées, valeur vide
+            case "print": return string.Concat(args);
+            default: return atoms.Count == 1 ? Atom(head, values) : "";
+        }
     }
 
-    static bool Truthy(string cond, IReadOnlyDictionary<string, string> v)
+    static string Atom(string a, IReadOnlyDictionary<string, string> v)
     {
-        var parts = cond.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        switch (parts.FirstOrDefault())
+        if (a.Length >= 2 && a.StartsWith('(') && a.EndsWith(')')) return Eval(a[1..^1], v);
+        if (a.Length >= 2 && a.StartsWith('"') && a.EndsWith('"')) return a[1..^1];
+        if (!a.StartsWith('.')) return a;
+        var key = a[1..];
+        return key switch
         {
-            case "and": return parts.Skip(1).All(p => Truthy(p, v));
-            case "or": return parts.Skip(1).Any(p => Truthy(p, v));
-            case "not": return !Truthy(string.Join(' ', parts.Skip(1)), v);
-            case "eq" when parts.Length >= 3: return Value(parts[1], v) == Value(parts[2], v);
-            case "ne" when parts.Length >= 3: return Value(parts[1], v) != Value(parts[2], v);
-            default:
-                var x = Value(cond, v);
-                return x.Length > 0 && x != "false" && x != "0";
+            "True" => "true",
+            "False" => "false",
+            "Keywords" => v.GetValueOrDefault("Keywords") ?? v.GetValueOrDefault("Query.Keywords") ?? "",
+            _ => v.GetValueOrDefault(key) ?? "",
+        };
+    }
+
+    /// Découpe en mots, en gardant ensemble « "…" » et « (…) ».
+    static List<string> Split(string s)
+    {
+        var output = new List<string>();
+        var cur = new StringBuilder();
+        int depth = 0;
+        var quoted = false;
+        foreach (var c in s)
+        {
+            if (c == '"') quoted = !quoted;
+            if (!quoted && c == '(') depth++;
+            if (!quoted && c == ')') depth--;
+            if (c == ' ' && !quoted && depth == 0) { if (cur.Length > 0) output.Add(cur.ToString()); cur.Clear(); continue; }
+            cur.Append(c);
         }
+        if (cur.Length > 0) output.Add(cur.ToString());
+        return output;
     }
 
     /// Lit jusqu'à « else » / « end » ; renvoie le texte et le mot qui a arrêté la lecture.
@@ -229,14 +280,14 @@ public static class SiteTemplate
             if (tag == "end" || tag == "else" || tag.StartsWith("else if ")) return (sb.ToString(), tag);
             if (tag.StartsWith("if "))
             {
-                var taken = Truthy(tag[3..], v);
+                var taken = Truthy(Eval(tag[3..], v));
                 var (body, stop) = Block(t, ref i, v);
                 var result = taken ? body : "";
                 while (stop is { } s && s != "end")
                 {
                     if (s.StartsWith("else if "))
                     {
-                        var c = !taken && Truthy(s[8..], v);
+                        var c = !taken && Truthy(Eval(s[8..], v));
                         (body, stop) = Block(t, ref i, v);
                         if (c) { result = body; taken = true; }
                     }
@@ -248,30 +299,10 @@ public static class SiteTemplate
                 }
                 sb.Append(result);
             }
-            else if (tag.StartsWith("range ")) Block(t, ref i, v);   // listes (catégories…) : pas gérées
-            else if (tag.StartsWith("re_replace "))
-            {
-                var a = Args(tag[11..]);
-                if (a.Count == 3) sb.Append(SiteFilters.ReReplace(Value(a[0], v), a[1], a[2]));
-            }
-            else sb.Append(Value(tag, v));
+            else if (tag.StartsWith("range ") || tag.StartsWith("with ")) Block(t, ref i, v);   // listes (catégories…) : pas gérées
+            else sb.Append(Eval(tag, v));
         }
         return (sb.ToString(), null);
-    }
-
-    static List<string> Args(string s)
-    {
-        var output = new List<string>();
-        var cur = new StringBuilder();
-        var quoted = false;
-        foreach (var c in s)
-        {
-            if (c == '"') { quoted = !quoted; cur.Append(c); continue; }
-            if (c == ' ' && !quoted) { if (cur.Length > 0) output.Add(cur.ToString()); cur.Clear(); continue; }
-            cur.Append(c);
-        }
-        if (cur.Length > 0) output.Add(cur.ToString());
-        return [.. output.Select(a => a.Length >= 2 && a.StartsWith('"') && a.EndsWith('"') ? a[1..^1] : a)];
     }
 }
 
@@ -356,6 +387,9 @@ public static class SiteFilters
             ("week", 604_800), ("semaine", 604_800), ("month", 2_592_000), ("mois", 2_592_000), ("year", 31_536_000), ("an", 31_536_000)];
         if (FirstGroup(t, @"(\d+)") is { } num && double.TryParse(num, out var n) && units.FirstOrDefault(x => t.Contains(x.Item1)) is { Item1: not null } u)
             return at.AddSeconds(-n * u.Item2);
+        // horodatage Unix (API JSON)
+        var digits = s.Trim();
+        if (digits.Length >= 9 && digits.All(char.IsAsciiDigit) && long.TryParse(digits, out var unix)) return DateTimeOffset.FromUnixTimeSeconds(unix);
         if (t.Contains("today") || t.Contains("aujourd")) return at;
         if (t.Contains("yesterday") || t.Contains("hier")) return at.AddDays(-1);
         string[] formats = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd", "dd/MM/yyyy", "dd-MM-yyyy", "dd.MM.yyyy"];
