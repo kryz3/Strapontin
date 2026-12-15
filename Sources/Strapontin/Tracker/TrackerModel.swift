@@ -194,20 +194,105 @@ final class TrackerModel: ObservableObject {
             if catalog.isEmpty { catalogError = "Liste indisponible : \(error.localizedDescription)" }
         }
         catalogProgress = nil
+        screenCatalog()
     }
 
     /// Sites de la liste que le moteur ne sait pas lire (Cloudflare, méthode non gérée…) : marqués dans la liste,
     /// non ajoutables pendant un mois (un site peut retirer sa protection).
-    struct Unsupported: Codable { var reason: String; var date: Date }
+    struct Unsupported: Codable {
+        var reason: String
+        var date: Date
+        /// Durée de la mise à l'écart, en jours (défaut 30 ; moins pour un site qui ne répond pas ou a changé de page).
+        var days: Double?
+        var expired: Bool { -date.timeIntervalSinceNow > (days ?? 30) * 86400 }
+    }
     @Published private(set) var unsupportedSites: [String: Unsupported] = {
         guard let data = UserDefaults.standard.data(forKey: "siteUnsupported"),
               let all = try? JSONDecoder().decode([String: Unsupported].self, from: data) else { return [:] }
-        return all.filter { -$0.value.date.timeIntervalSinceNow < 30 * 86400 }
+        return all.filter { !$0.value.expired }
     }() {
         didSet { if let data = try? JSONEncoder().encode(unsupportedSites) { d.set(data, forKey: "siteUnsupported") } }
     }
 
     func unsupportedReason(_ definitionId: String) -> String? { unsupportedSites[definitionId]?.reason }
+
+    /// Sites de la liste vérifiés par une vraie recherche (date) : seuls ceux-là sont proposés à l'ajout.
+    @Published private(set) var verifiedSites: [String: Date] = {
+        guard let data = UserDefaults.standard.data(forKey: "siteVerified"),
+              let all = try? JSONDecoder().decode([String: Date].self, from: data) else { return [:] }
+        return all.filter { -$0.value.timeIntervalSinceNow < 7 * 86400 }
+    }() {
+        didSet { if let data = try? JSONEncoder().encode(verifiedSites) { d.set(data, forKey: "siteVerified") } }
+    }
+    /// Vérification des sites de la liste en cours : faits / total.
+    @Published private(set) var screening: (done: Int, total: Int)?
+    private var screenTask: Task<Void, Never>?
+
+    func isVerified(_ id: String) -> Bool { verifiedSites[id] != nil }
+
+    /// Ce qu'un site de la liste a donné à la vérification.
+    enum Screen: Sendable { case works, unsupported(String, days: Double), unknown }
+
+    /// Vérifie en fond chaque site public de la liste (définition, puis une vraie recherche), une fois par semaine :
+    /// la liste ne propose que ceux qui marchent ; les autres sont mis à l'écart avec leur raison.
+    func screenCatalog() {
+        guard screenTask == nil else { return }
+        let todo = catalog.filter { $0.isPublic && verifiedSites[$0.id] == nil && unsupportedSites[$0.id] == nil }
+        guard !todo.isEmpty else { return }
+        screening = (0, todo.count)
+        screenTask = Task { [weak self] in
+            await withTaskGroup(of: (String, Screen).self) { group in
+                var next = 0
+                func add() {
+                    guard next < todo.count else { return }
+                    let e = todo[next]; next += 1
+                    group.addTask { (e.id, await Self.screen(e.id)) }
+                }
+                for _ in 0..<6 { add() }
+                for await (id, r) in group {
+                    guard let self else { return }
+                    switch r {
+                    case .works: self.verifiedSites[id] = Date()
+                    case .unsupported(let why, let days): self.unsupportedSites[id] = Unsupported(reason: why, date: Date(), days: days)
+                    case .unknown: break
+                    }
+                    if let s = self.screening { self.screening = (s.done + 1, s.total) }
+                    add()
+                }
+            }
+            self?.screening = nil
+            self?.screenTask = nil
+        }
+    }
+
+    /// Un site : sa définition se lit-elle, et une recherche (« Dune », sinon les derniers ajouts) donne-t-elle des résultats ?
+    nonisolated static func screen(_ id: String) async -> Screen {
+        let def: SiteDefinition
+        do { def = try await SiteDefinition.fetch(id).definition } catch {
+            if error is SiteDefinition.DefinitionUnreadable { return .unsupported(error.localizedDescription, days: 30) }
+            return .unknown   // GitHub injoignable : on réessaiera
+        }
+        if let r = def.unsupportedReason { return .unsupported("Ce site \(r).", days: 30) }
+        let s = SiteIndexer(definition: def, address: "")
+        do {
+            let found = try await withThrowingTaskGroup(of: Int.self) { g -> Int in
+                g.addTask {
+                    let n = try await s.search(trialTitle, categories: [], limit: 100, offset: 0).count
+                    return n > 0 ? n : try await s.search("", categories: [], limit: 100, offset: 0).count
+                }
+                g.addTask { try await Task.sleep(nanoseconds: 40_000_000_000); throw SiteIndexerError.unreachable(id, reason: "pas de réponse à temps") }
+                let n = try await g.next() ?? 0
+                g.cancelAll()
+                return n
+            }
+            return found > 0 ? .works : .unsupported("Aucun résultat lisible sur ce site.", days: 7)
+        } catch let e as SiteIndexerError {
+            // définitif (Cloudflare…) : un mois ; ne répond pas ou page changée : on revérifie dans quelques jours
+            return .unsupported(e.localizedDescription, days: e.isPermanent ? 30 : 3)
+        } catch {
+            return .unsupported(error.localizedDescription, days: 3)
+        }
+    }
 
     /// Branche un site de la liste : définition chargée, puis une vraie recherche. Un site que Strapontin ne pourra
     /// jamais lire (Cloudflare, méthode non gérée, définition illisible) n'est pas ajouté ; une panne passagère, si.
@@ -229,7 +314,7 @@ final class TrackerModel: ObservableObject {
         }
         ix = indexers.first { $0.id == ix.id } ?? ix
         let t = await trial(ix)
-        if t.ok { return t.message }
+        if t.ok { verifiedSites[e.id] = Date(); return t.message }
         if t.permanent {
             removeIndexer(ix.id)
             unsupportedSites[e.id] = Unsupported(reason: t.message, date: Date())

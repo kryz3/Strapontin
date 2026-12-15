@@ -241,12 +241,17 @@ struct SiteCatalogSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var showAll = false
+    @State private var showUnsupported = false
     /// Résultat de l'essai, par définition ajoutée ici.
     @State private var results: [String: String] = [:]
     @State private var adding: Set<String> = []
 
     var body: some View {
-        let list = SiteCatalog.filter(model.catalog.filter { showAll || $0.isPublic }, query)
+        // seuls les sites vérifiés (une vraie recherche a marché) sont proposés ; ceux en cours de vérification
+        // apparaissent sans pouvoir être ajoutés ; ceux qui ne marchent pas, seulement sur demande
+        let list = SiteCatalog.filter(model.catalog.filter {
+            (showAll || $0.isPublic) && (showUnsupported || model.unsupportedReason($0.id) == nil)
+        }, query).sorted { model.isVerified($0.id) && !model.isVerified($1.id) }
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Ajouter un site public").font(.title2.bold())
@@ -256,6 +261,8 @@ struct SiteCatalogSheet: View {
                     TextField("Rechercher (nom, langue, films, séries, animés…)", text: $query).textFieldStyle(.roundedBorder)
                     Toggle("Sites à compte", isOn: $showAll).toggleStyle(.checkbox).fixedSize()
                 }
+                Toggle("Montrer aussi les sites qui ne marchent pas (\(model.unsupportedSites.count))", isOn: $showUnsupported)
+                    .toggleStyle(.checkbox).font(.caption)
             }
             .padding(20)
             Divider()
@@ -284,6 +291,9 @@ struct SiteCatalogSheet: View {
                 if model.catalogProgress != nil, !model.catalog.isEmpty {
                     ProgressView().controlSize(.small)
                     Text("Mise à jour de la liste…").font(.caption).foregroundStyle(.secondary)
+                } else if let sc = model.screening {
+                    ProgressView().controlSize(.small)
+                    Text("Vérification des sites : \(sc.done) / \(sc.total)").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Terminé") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -311,8 +321,10 @@ struct SiteCatalogSheet: View {
                     Text(r).font(.caption).foregroundStyle(r.hasPrefix("✓") ? .green : .orange)
                         .lineLimit(4).fixedSize(horizontal: false, vertical: true)
                 } else if let r = model.unsupportedReason(e.id) {
-                    Text("Non pris en charge : " + r).font(.caption).foregroundStyle(.secondary)
+                    Text("Ne marche pas : " + r).font(.caption).foregroundStyle(.secondary)
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                } else if e.isPublic, !model.isVerified(e.id) {
+                    Text("Vérification en cours…").font(.caption).foregroundStyle(.tertiary)
                 }
             }
             Spacer()
@@ -328,9 +340,10 @@ struct SiteCatalogSheet: View {
                         adding.remove(e.id)
                     }
                 }
-                .disabled(!e.isPublic || model.unsupportedReason(e.id) != nil)
+                .disabled(!e.isPublic || !model.isVerified(e.id))
                 .help(!e.isPublic ? "Ce site demande un compte : pas encore géré"
                       : model.unsupportedReason(e.id) != nil ? "Strapontin ne sait pas lire ce site"
+                      : !model.isVerified(e.id) ? "Vérification en cours : une vraie recherche est faite avant de le proposer"
                       : "Ajouter ce site : une vraie recherche est faite avant, il n'est gardé que s'il peut marcher")
             }
         }
