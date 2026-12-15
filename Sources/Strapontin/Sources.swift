@@ -6,7 +6,7 @@ import SwiftUI
 struct SourceOption: Identifiable, Hashable {
     enum Kind: Hashable { case file(String), stream(String) }
     var kind: Kind
-    /// « Fichier téléchargé · Full HD · MULTI », « Streaming · VOSTFR ».
+    /// « Fichier téléchargé · Film.2024.MULTi.1080p.WEB.x264-GRP.mkv », « Streaming · VOSTFR ».
     var label: String
     var id: String { switch kind { case .file(let p): "f:" + p; case .stream(let u): "s:" + u } }
     var isFile: Bool { if case .file = kind { return true }; return false }
@@ -25,9 +25,9 @@ enum Sources {
 
     /// Les sources connues tout de suite (sans réseau) : fichiers, versions en streaming déjà chargées.
     static func now(_ k: TitleKey, titles: [String], year: Int?) -> [SourceOption] {
+        // le vrai nom du fichier, tel quel : on sait ce qu'on lit (pas un « Full HD » deviné)
         var out: [SourceOption] = Watch.files(k).map { f in
-            let d = detail(f.fileName)
-            return SourceOption(kind: .file(f.path), label: "Fichier téléchargé" + (d.isEmpty ? "" : " · \(d)"))
+            SourceOption(kind: .file(f.path), label: "Fichier téléchargé · " + f.fileName)
         }
         switch k.kind {
         case .movie:

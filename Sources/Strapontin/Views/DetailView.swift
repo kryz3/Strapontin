@@ -115,7 +115,7 @@ struct DetailView: View {
                     HStack(spacing: 14) {
                         Image(systemName: "play.circle.fill").font(.system(size: 26)).foregroundStyle(.white.opacity(0.9))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(f.fileName).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                            Text(f.fileName).font(.system(size: 13, weight: .medium)).lineLimit(2).truncationMode(.middle)
                             Text([f.quality, humanSize(f.size), f.duration > 0 ? formatTime(f.duration) : nil]
                                 .compactMap { $0 }.joined(separator: " · "))
                                 .font(.system(size: 11)).foregroundStyle(.secondary)

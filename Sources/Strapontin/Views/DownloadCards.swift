@@ -278,7 +278,7 @@ struct DownloadPanel: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     if e.kind == .tv, let x = EpisodeTransfer(torrent: t, link: downloads.book[t.hash]) { SpecBadge(text: badge(x)) }
-                    Text(t.name).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(t.name).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                 }
                 ProgressView(value: t.progress).tint(t.phase.tint).controlSize(.small)
                 Text(line(t)).font(.system(size: 11)).monospacedDigit()
