@@ -189,8 +189,9 @@ struct PlayerControlsView: View {
             if let live = model.live, live.failed {
                 VStack(spacing: 14) {
                     Image(systemName: "antenna.radiowaves.left.and.right.slash").font(.system(size: 40, weight: .light))
-                    Text("\(live.name) ne répond pas").font(.system(size: 20, weight: .bold))
-                    Text("Plusieurs reconnexions ont échoué. La chaîne est peut-être coupée chez le fournisseur.")
+                    Text(live.failureReason == nil ? "\(live.name) ne répond pas" : "\(live.name) : lecture refusée")
+                        .font(.system(size: 20, weight: .bold))
+                    Text(live.failureReason ?? "Plusieurs reconnexions ont échoué. La chaîne est peut-être coupée chez le fournisseur.")
                         .font(.system(size: 13)).foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center).frame(maxWidth: 360)
                     HStack(spacing: 12) {
                         Button("Réessayer", action: actions.retryLive).buttonStyle(GlassCapsule())

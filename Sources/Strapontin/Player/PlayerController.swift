@@ -34,6 +34,8 @@ struct LiveDisplay: Equatable {
     var favorite: Bool
     var reconnecting = false
     var failed = false
+    /// Cause dite par le serveur (abonnement expiré, accès refusé) : affichée à la place du message générique.
+    var failureReason: String?
     var qualities: [ChannelVariant] = []
     var currentQuality: String?
     /// Message discret quelques secondes (« Qualité réduite : HD »).
@@ -181,6 +183,10 @@ final class PlayerController: NSObject, NSWindowDelegate {
     var watchdog = LiveWatchdog()
     var liveEnded = false
     var liveFailedFlag = false
+    /// Pourquoi le direct est arrêté, quand le serveur le dit (abonnement expiré…) : pas de réparation en boucle.
+    var liveFailureReason: String?
+    /// Une vérification « pourquoi le flux échoue » est en cours (une seule par panne).
+    var liveDiagnosing = false
     /// Le direct est arrivé au bout de ce qu'il avait (le lecteur s'est mis en pause tout seul) : à réparer.
     var liveAtEnd = false
     var liveURL = ""

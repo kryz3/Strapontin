@@ -31,6 +31,8 @@ extension PlayerController {
             watchdog.opened(at: CACurrentMediaTime())
             liveEnded = false
             liveFailedFlag = false
+            liveFailureReason = nil
+            liveDiagnosing = false
             liveAtEnd = false
             IPTVStore.shared.played(live.entry)
             updateLiveDisplay()
@@ -49,6 +51,7 @@ extension PlayerController {
                             favorite: IPTVStore.shared.isFavorite(e))
         d.reconnecting = watchdog.isRecovering
         d.failed = model.live?.failed ?? false
+        d.failureReason = liveFailureReason
         d.qualities = live.variants.count > 1 ? live.variants : []
         d.currentQuality = live.variantID
         d.notice = liveNotice
@@ -66,6 +69,7 @@ extension PlayerController {
                                              ended: self.liveEnded || self.liveAtEnd, failed: self.liveFailedFlag)
             self.liveEnded = false
             self.liveFailedFlag = false
+            if o.failed { self.diagnoseLiveFailure() }
             let wasRecovering = self.watchdog.isRecovering
             // copie d'essai « avant » : mesure sans la surveillance (mpv seul)
             let off = EssaiHarness.enabled && ProcessInfo.processInfo.environment["STRAPONTIN_ESSAI_SANS_SURVEILLANCE"] != nil
@@ -74,6 +78,27 @@ extension PlayerController {
                 self.logIncident(String(format: "réparé en %.1f s", s))
                 if EssaiHarness.enabled { print(String(format: "ESSAI direct réparé en %.1f s", s)); fflush(stdout) }
             }
+            self.updateLiveDisplay()
+        }
+    }
+
+    /// Le flux a échoué : on demande au serveur pourquoi (une fois par panne). Abonnement expiré, compte suspendu,
+    /// accès refusé : inutile de réessayer en boucle, on s'arrête et on le dit.
+    private func diagnoseLiveFailure() {
+        guard !liveDiagnosing, index < queue.count, let live = queue[index].live else { return }
+        liveDiagnosing = true
+        let url = liveURL, channel = live.entry.id
+        Task { [weak self] in
+            let why = await IPTVStore.diagnoseStream(url, userAgent: live.userAgent, referer: live.referer)
+            guard let self else { return }
+            self.liveDiagnosing = false
+            // entre-temps : autre chaîne, ou le flux est reparti
+            guard let why, self.index < self.queue.count, self.queue[self.index].live?.entry.id == channel,
+                  self.watchdog.isRecovering || self.model.live?.failed == true else { return }
+            self.liveDiagnosing = true   // plus de vérification tant qu'on n'a pas réessayé
+            self.liveFailureReason = why
+            self.logIncident("arrêt : refus du serveur")
+            self.model.live?.failed = true
             self.updateLiveDisplay()
         }
     }
@@ -147,6 +172,8 @@ extension PlayerController {
     }
 
     func retryLive() {
+        liveFailureReason = nil
+        liveDiagnosing = false
         watchdog.reset()
         model.live?.failed = false
         player.set("hls-bitrate", "max")

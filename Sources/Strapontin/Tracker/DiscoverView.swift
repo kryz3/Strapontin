@@ -821,13 +821,16 @@ struct ReleaseRow: View {
             HStack(spacing: 14) {
                 Image(systemName: sent ? "checkmark.circle.fill" : "arrow.down.circle.fill")
                     .font(.system(size: 26)).foregroundStyle(sent ? Color.green : .white.opacity(release.score == nil ? 0.4 : 0.9))
-                // en mots simples : ce qu'on aura (qualité, langue, taille) et si ça viendra vite ; le nom technique au survol
+                // le vrai nom de la version, tel que la source le donne (on sait ce qu'on prend), puis en mots simples
+                // la langue, si ça viendra vite, et la source
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         if recommended { Badge(text: "RECOMMANDÉE", color: Theme.accent) }
-                        Text(plain).font(.system(size: 14, weight: .semibold))
+                        Text(release.item.releaseName).font(.system(size: 13, weight: .semibold))
+                            .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
                     }
-                    Text([availability, sourceName].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text([plain(withQuality: false), availability, sourceName].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer(minLength: 20)
                 VStack(alignment: .trailing, spacing: 3) {
@@ -854,10 +857,12 @@ struct ReleaseRow: View {
         }
     }
 
-    /// « Full HD · Français · HDR · Saison complète ».
-    private var plain: String {
+    /// « Full HD · Français · HDR · Saison complète » (sans la qualité : déjà dans le nom de la version).
+    private func plain(withQuality: Bool) -> String? {
         var p: [String] = []
-        switch release.info.resolution { case 2160?: p.append("4K"); case 1080?: p.append("Full HD"); case 720?: p.append("HD"); case .some: p.append("Basse qualité"); default: break }
+        if withQuality {
+            switch release.info.resolution { case 2160?: p.append("4K"); case 1080?: p.append("Full HD"); case 720?: p.append("HD"); case .some: p.append("Basse qualité"); default: break }
+        }
         switch release.info.language {
         case .multi?: p.append("Français + VO")
         case .vff?, .french?: p.append("Français")
@@ -875,7 +880,7 @@ struct ReleaseRow: View {
         if q.contains("atmos") { p.append("Atmos") }
         if release.info.isSeasonPack { p.append("Saison complète") }
         else if let r = release.info.episodes { p.append(r.count > 1 ? "Épisodes \(r.lowerBound) à \(r.upperBound)" : "Épisode \(r.lowerBound)") }
-        return p.isEmpty ? "Version" : p.joined(separator: " · ")
+        return p.isEmpty ? nil : p.joined(separator: " · ")
     }
 
     /// La source qui a donné cette version, quand il y en a plusieurs.

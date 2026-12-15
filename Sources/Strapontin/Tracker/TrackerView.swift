@@ -308,7 +308,11 @@ struct SiteCatalogSheet: View {
                     Text(e.description).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                 }
                 if let r = results[e.id] {
-                    Text(r).font(.caption).foregroundStyle(r.hasPrefix("✓") ? .green : .orange).lineLimit(2)
+                    Text(r).font(.caption).foregroundStyle(r.hasPrefix("✓") ? .green : .orange)
+                        .lineLimit(4).fixedSize(horizontal: false, vertical: true)
+                } else if let r = model.unsupportedReason(e.id) {
+                    Text("Non pris en charge : " + r).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer()
@@ -324,7 +328,10 @@ struct SiteCatalogSheet: View {
                         adding.remove(e.id)
                     }
                 }
-                .disabled(!e.isPublic).help(e.isPublic ? "Ajouter et essayer ce site" : "Ce site demande un compte : pas encore géré")
+                .disabled(!e.isPublic || model.unsupportedReason(e.id) != nil)
+                .help(!e.isPublic ? "Ce site demande un compte : pas encore géré"
+                      : model.unsupportedReason(e.id) != nil ? "Strapontin ne sait pas lire ce site"
+                      : "Ajouter ce site : une vraie recherche est faite avant, il n'est gardé que s'il peut marcher")
             }
         }
         .padding(.vertical, 4)
@@ -365,7 +372,13 @@ private struct IndexerSection: View {
         Task {
             do {
                 let d = try await model.loadDefinition(name, for: ix.id)
-                test = "✓ Définition « \(d.name) » chargée"
+                if let r = d.unsupportedReason {
+                    test = "Définition « \(d.name) » chargée, mais ce site \(r) : Strapontin ne peut pas l'utiliser."
+                } else {
+                    // définition chargée : on vérifie tout de suite que le site se lit vraiment
+                    test = "…"
+                    test = await model.test(current)
+                }
             } catch { test = error.localizedDescription }
             loading = false
         }
@@ -403,16 +416,17 @@ private struct IndexerSection: View {
                     if index == 0 && count > 1 { Text("prioritaire").font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
                 }
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let test, test != "…", !test.hasPrefix("✓") {
-                    Text(test).font(.caption).foregroundStyle(.orange).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                if let shown, shown != "…" {
+                    Text(shown).font(.caption).foregroundStyle(shown.hasPrefix("✓") ? Color.secondary : Color.orange)
+                        .lineLimit(4).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .opacity(current.enabled ? 1 : 0.5)
             Spacer()
-            if let test {
-                if test == "…" { ProgressView().controlSize(.small) } else {
-                    Image(systemName: test.hasPrefix("✓") ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(test.hasPrefix("✓") ? .green : .orange).help(test)
+            if let shown {
+                if shown == "…" { ProgressView().controlSize(.small) } else {
+                    Image(systemName: shown.hasPrefix("✓") ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(shown.hasPrefix("✓") ? .green : .orange).help(shown)
                 }
             }
             Menu {
@@ -425,6 +439,14 @@ private struct IndexerSection: View {
             } label: { Image(systemName: "ellipsis.circle") }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         }
+    }
+
+    /// Ce que la ligne dit de la source : essai en cours ou dernier essai, sinon pourquoi elle est ignorée.
+    private var shown: String? {
+        if let test { return test }
+        if let t = model.lastTests[ix.id] { return t }
+        if current.kind == .site, current.enabled, model.siteDefinition(current) == nil { return TrackerModel.noDefinition }
+        return nil
     }
 
     private var subtitle: String {
@@ -463,7 +485,7 @@ private struct IndexerSection: View {
             }
             HStack {
                 Button("Tester", action: runTest)
-                if let test, test != "…" { Text(test).foregroundStyle(.secondary).lineLimit(2) }
+                if let shown, shown != "…" { Text(shown).foregroundStyle(.secondary).lineLimit(4) }
             }
             if ix.fromBuild {
                 Text("Fournie par la configuration de build (.env). Modifie l'adresse ou la clé pour utiliser tes propres réglages.")

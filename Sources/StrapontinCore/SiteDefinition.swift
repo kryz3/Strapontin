@@ -122,7 +122,8 @@ public struct SiteDefinition: Sendable, Equatable {
         searchPaths = paths?.compactMap { str($0["path"]) } ?? [p]
         if searchPaths.isEmpty { searchPaths = [p] }
         requestDelay = str(root["requestDelay"]).flatMap(Double.init) ?? 0
-        searchMethod = (paths?.first.flatMap { str($0["method"]) } ?? "get").lowercased()
+        // peut être un modèle (« {{ if .Keywords }}post{{ else }}get{{ end }} ») : rendu au moment de chercher
+        searchMethod = paths?.first.flatMap { str($0["method"]) } ?? str(search["method"]) ?? "get"
         let inputs = (paths?.first?["inputs"] as? [String: Any]) ?? (search["inputs"] as? [String: Any]) ?? [:]
         searchInputs = inputs.compactMap { k, v in str(v).map { (k, $0) } }.sorted { $0.0 < $1.0 }
         keywordsFilters = filters(search["keywordsfilters"])
@@ -173,14 +174,43 @@ extension SiteDefinition {
         guard !urls.isEmpty else { throw ParseError.missing("nom de la définition") }
         var lastError: Error = ParseError.notYAML
         for url in urls {
-            do {
-                let (data, resp) = try await session.data(from: url)
-                guard (resp as? HTTPURLResponse)?.statusCode ?? 200 < 400 else { lastError = DefinitionNotFound(name: idOrURL); continue }
-                let yaml = String(decoding: data, as: UTF8.self)
-                return (yaml, try SiteDefinition(yaml: yaml))
-            } catch { lastError = error }
+            let data: Data, resp: URLResponse
+            do { (data, resp) = try await session.data(from: url) } catch {
+                throw DefinitionUnavailable(reason: NetworkReason.describe(error))
+            }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
+            guard code < 400 else {
+                lastError = code == 404 ? DefinitionNotFound(name: idOrURL) as Error
+                    : DefinitionUnavailable(reason: "le serveur des définitions répond \(code) (\(NetworkReason.http(code)))")
+                continue
+            }
+            let yaml = String(decoding: data, as: UTF8.self)
+            do { return (yaml, try SiteDefinition(yaml: yaml)) } catch {
+                throw DefinitionUnreadable(name: idOrURL, reason: error.localizedDescription)
+            }
         }
         throw lastError
+    }
+
+    /// Pourquoi le moteur ne pourra pas lire ce site, s'il y a une raison connue d'avance.
+    public var unsupportedReason: String? {
+        if requiresLogin { return "demande un compte" }
+        let m = SiteTemplate.render(searchMethod, ["Keywords": "x", "Query.Keywords": "x"]).trimmingCharacters(in: .whitespaces).lowercased()
+        if !(m.isEmpty || m == "get" || m == "post") { return "recherche par « \(m.uppercased()) », non gérée" }
+        return nil
+    }
+
+    /// La définition n'a pas pu être téléchargée (réseau).
+    public struct DefinitionUnavailable: LocalizedError {
+        public var reason: String
+        public var errorDescription: String? { "Impossible de télécharger la définition chez Prowlarr : \(reason)." }
+    }
+
+    /// Téléchargée, mais pas lisible par Strapontin.
+    public struct DefinitionUnreadable: LocalizedError {
+        public var name: String
+        public var reason: String
+        public var errorDescription: String? { "La définition « \(name) » est téléchargée mais Strapontin ne sait pas la lire : \(reason)" }
     }
 
     public struct DefinitionNotFound: LocalizedError {

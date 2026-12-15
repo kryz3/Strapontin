@@ -245,8 +245,11 @@ final class IPTVStore: ObservableObject {
                 Self.write(live[p.id]!, to: cacheFile(p, "live"))
                 if let v = r.vod { m3uVOD[p.id] = v; Self.write(VODCache(date: Date(), refs: v), to: cacheFile(p, "vod")) }
             } catch {
-                // pas de journal avec l'adresse : seulement le nom de la playlist
-                self.error = "« \(p.name) » : \(Self.explain(error))"
+                // pas de journal avec l'adresse : seulement le nom de la playlist. Un compte expiré ou suspendu
+                // est dit tel quel, plutôt qu'une erreur réseau.
+                var why: String?
+                if let account = XtreamAccount.from(playlistURL: p.source) { why = await Self.accountProblem(account, playlist: p) }
+                self.error = "« \(p.name) » : \(why ?? Self.explain(error))"
                     + (live[p.id] != nil ? " En attendant, la dernière liste chargée reste utilisable." : "")
             }
         }
@@ -484,6 +487,40 @@ final class IPTVStore: ObservableObject {
         let url = dir.appendingPathComponent("Strapontin-noms-des-chaines.tsv")
         guard (try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)) != nil else { return nil }
         return url
+    }
+
+    /// L'état du compte Xtream (expiré, suspendu, connexions pleines…) en clair ; nil s'il est utilisable ou injoignable.
+    static func accountProblem(_ account: XtreamAccount, playlist p: IPTVPlaylist?, countConnections: Bool = false) async -> String? {
+        guard let url = account.statusURL else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue((p?.userAgent).flatMap { $0.isEmpty ? nil : $0 } ?? LiveOptions.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+        if let r = p?.referer, !r.isEmpty { req.setValue(r, forHTTPHeaderField: "Referer") }
+        guard let (d, _) = try? await URLSession.shared.data(for: req) else { return nil }
+        return XtreamAccountStatus.parse(d)?.problem(countConnections: countConnections)
+    }
+
+    /// Un flux qui a échoué : pourquoi, si le serveur le dit (compte expiré, accès refusé). nil = panne ordinaire,
+    /// la réparation automatique continue.
+    static func diagnoseStream(_ streamURL: String, userAgent: String, referer: String) async -> String? {
+        guard let url = URL(string: streamURL), url.scheme?.hasPrefix("http") == true else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue(userAgent.isEmpty ? LiveOptions.defaultUserAgent : userAgent, forHTTPHeaderField: "User-Agent")
+        if !referer.isEmpty { req.setValue(referer, forHTTPHeaderField: "Referer") }
+        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        let code: Int
+        do {
+            // seulement l'en-tête : on ne télécharge pas le flux
+            let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+            bytes.task.cancel()
+            code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        } catch { return nil }
+        guard (400..<500).contains(code) || code >= 800 else { return nil }
+        let account = XtreamAccount.from(streamURL: streamURL)
+            ?? shared.playlists.lazy.compactMap { XtreamAccount.from(playlistURL: $0.source) }.first
+        if let account, let why = await accountProblem(account, playlist: nil, countConnections: true) { return why }
+        return code == 401 || code == 403
+            ? "Le serveur IPTV refuse ce flux (HTTP \(code)) : identifiants refusés, abonnement expiré, ou trop de connexions."
+            : nil
     }
 
     /// « Tester la connexion » : ce qui se passe quand on contacte le serveur, sans afficher l'adresse ni les identifiants.

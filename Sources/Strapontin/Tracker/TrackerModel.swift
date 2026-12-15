@@ -196,17 +196,46 @@ final class TrackerModel: ObservableObject {
         catalogProgress = nil
     }
 
-    /// Branche un site de la liste : nouvelle source, définition chargée, puis essai. Renvoie le résultat de l'essai.
+    /// Sites de la liste que le moteur ne sait pas lire (Cloudflare, méthode non gérée…) : marqués dans la liste,
+    /// non ajoutables pendant un mois (un site peut retirer sa protection).
+    struct Unsupported: Codable { var reason: String; var date: Date }
+    @Published private(set) var unsupportedSites: [String: Unsupported] = {
+        guard let data = UserDefaults.standard.data(forKey: "siteUnsupported"),
+              let all = try? JSONDecoder().decode([String: Unsupported].self, from: data) else { return [:] }
+        return all.filter { -$0.value.date.timeIntervalSinceNow < 30 * 86400 }
+    }() {
+        didSet { if let data = try? JSONEncoder().encode(unsupportedSites) { d.set(data, forKey: "siteUnsupported") } }
+    }
+
+    func unsupportedReason(_ definitionId: String) -> String? { unsupportedSites[definitionId]?.reason }
+
+    /// Branche un site de la liste : définition chargée, puis une vraie recherche. Un site que Strapontin ne pourra
+    /// jamais lire (Cloudflare, méthode non gérée, définition illisible) n'est pas ajouté ; une panne passagère, si.
+    /// Renvoie ce qu'il faut dire sur la ligne du site.
     func addSite(_ e: SiteCatalog.Entry) async -> String {
         var ix = IndexerConfig(name: e.name, kind: .site)
         ix.enabled = true
         indexers.append(ix)
-        do { _ = try await loadDefinition(e.id, for: ix.id) } catch {
+        let def: SiteDefinition
+        do { def = try await loadDefinition(e.id, for: ix.id) } catch {
             removeIndexer(ix.id)
-            return error.localizedDescription
+            if error is SiteDefinition.DefinitionUnreadable { unsupportedSites[e.id] = Unsupported(reason: error.localizedDescription, date: Date()) }
+            return "Non ajouté : " + error.localizedDescription
+        }
+        if let r = def.unsupportedReason {
+            removeIndexer(ix.id)
+            unsupportedSites[e.id] = Unsupported(reason: "Ce site \(r).", date: Date())
+            return "Non ajouté : ce site \(r)."
         }
         ix = indexers.first { $0.id == ix.id } ?? ix
-        return await test(ix)
+        let t = await trial(ix)
+        if t.ok { return t.message }
+        if t.permanent {
+            removeIndexer(ix.id)
+            unsupportedSites[e.id] = Unsupported(reason: t.message, date: Date())
+            return "Non ajouté : " + t.message
+        }
+        return "Ajouté, mais l'essai a échoué (panne passagère ?) : " + t.message
     }
 
     func hasSite(_ definitionId: String) -> Bool { indexers.contains { $0.definitionId == definitionId } }
@@ -240,20 +269,58 @@ final class TrackerModel: ObservableObject {
         }
     }
 
-    /// « Tester » : une recherche des nouveautés (site) ou les capacités de l'API (Torznab).
-    func test(_ ix: IndexerConfig) async -> String {
+    /// Dernier essai de chaque source (bouton « Tester », ajout depuis la liste), affiché sur sa ligne.
+    @Published private(set) var lastTests: [String: String] = [:]
+
+    struct Trial { var message: String; var ok: Bool; var permanent: Bool }
+
+    /// « Tester » : une vraie recherche d'un titre connu (site) ou les capacités de l'API (Torznab).
+    func test(_ ix: IndexerConfig) async -> String { await trial(ix).message }
+
+    static let trialTitle = "Dune"
+
+    func trial(_ ix: IndexerConfig) async -> Trial {
+        let t: Trial
         do {
             switch ix.kind {
             case .torznab:
                 let caps = try await makeClient(ix).caps()
-                return "✓ Connecté (\(caps.categories.count) catégories)"
+                t = Trial(message: "✓ Connecté (\(caps.categories.count) catégories)", ok: true, permanent: false)
             case .site:
-                guard let s = makeSource(ix) else { return "Charge d'abord la définition du site." }
-                let items = try await s.search("", categories: [], limit: 100, offset: 0)
-                return items.isEmpty ? "Connecté, mais aucun résultat lu : la page a peut-être changé." : "✓ \(items.count) résultats lus"
+                guard let def = siteDefinition(ix) else {
+                    t = Trial(message: Self.noDefinition, ok: false, permanent: false)
+                    break
+                }
+                if let r = def.unsupportedReason {
+                    t = Trial(message: "Ce site \(r) : Strapontin ne peut pas l'utiliser.", ok: false, permanent: true)
+                    break
+                }
+                let s = SiteIndexer(definition: def, address: ix.endpoint)
+                let items = try await s.search(Self.trialTitle, categories: [], limit: 100, offset: 0)
+                var via = ""
+                let active = await s.activeAddress
+                let configured = (ix.endpoint.isEmpty ? def.links.first : ix.endpoint)
+                    .flatMap { URL(string: $0.contains("://") ? $0 : "https://" + $0)?.host }
+                if let configured, active != configured { via = " — via \(active) : \(configured) ne répond plus" }
+                if !items.isEmpty {
+                    t = Trial(message: "✓ Recherche « \(Self.trialTitle) » : \(items.count) résultats\(via)", ok: true, permanent: false)
+                } else {
+                    // rien pour ce titre (site d'animés…) : la page des derniers ajouts dit si le site se lit
+                    let latest = try await s.search("", categories: [], limit: 100, offset: 0)
+                    t = Trial(message: "✓ Site lu (\(latest.count) derniers ajouts), rien pour « \(Self.trialTitle) »\(via)",
+                              ok: true, permanent: false)
+                }
             }
-        } catch { return error.localizedDescription }
+        } catch let e as SiteIndexerError {
+            t = Trial(message: e.localizedDescription, ok: false, permanent: e.isPermanent)
+        } catch {
+            t = Trial(message: error.localizedDescription, ok: false, permanent: false)
+        }
+        lastTests[ix.id] = t.message
+        return t
     }
+
+    static let noDefinition = "Aucune définition chargée : cette source est ignorée. Indique le nom de la définition Prowlarr et clique « Charger », ou retire la source."
 
     private func tracker() throws -> IndexerPool {
         guard configured else { throw TorznabError.noKey }
@@ -276,7 +343,10 @@ final class TrackerModel: ObservableObject {
     @Published private(set) var sourceWarnings: String?
 
     private func noteFailures(_ p: IndexerPool) async {
-        let f = await p.failures
+        // les sources actives qu'on n'a pas pu interroger le disent aussi, au lieu d'être ignorées en silence
+        let idle = indexers.filter { $0.enabled && $0.kind == .site && siteDefinition($0) == nil }
+            .map { (name: $0.name, message: "aucune définition chargée, source ignorée (Réglages › Recherche)") }
+        let f = await p.failures + idle
         sourceWarnings = f.isEmpty ? nil : f.map { "\($0.name) : \($0.message)" }.joined(separator: "\n")
     }
 

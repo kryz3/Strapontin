@@ -28,6 +28,71 @@ public struct XtreamAccount: Hashable, Sendable {
     public func episodeURL(_ id: String, ext: String) -> String { "\(base)/series/\(username)/\(password)/\(id).\(ext)" }
 }
 
+extension XtreamAccount {
+    /// Le compte d'une adresse de flux Xtream (`/live/<id>/<mdp>/123.ts`, `/movie/…`, `/series/…`).
+    public static func from(streamURL: String) -> XtreamAccount? {
+        guard let c = URLComponents(string: streamURL), let scheme = c.scheme, let host = c.host else { return nil }
+        let parts = c.path.split(separator: "/").map(String.init)
+        guard parts.count >= 4, ["live", "movie", "series"].contains(parts[parts.count - 4]) else { return nil }
+        return XtreamAccount(base: "\(scheme)://\(host)" + (c.port.map { ":\($0)" } ?? ""),
+                             username: parts[parts.count - 3], password: parts[parts.count - 2])
+    }
+
+    /// L'adresse qui donne l'état du compte (`player_api.php` sans action).
+    public var statusURL: URL? {
+        var c = URLComponents(string: base + "/player_api.php")
+        c?.queryItems = [URLQueryItem(name: "username", value: username), URLQueryItem(name: "password", value: password)]
+        return c?.url
+    }
+}
+
+/// L'état d'un abonnement Xtream (`user_info` de `player_api.php`) : expiré, suspendu, connexions…
+public struct XtreamAccountStatus: Equatable, Sendable {
+    public var authenticated: Bool
+    public var status: String
+    public var expires: Date?
+    public var activeConnections: Int?
+    public var maxConnections: Int?
+
+    public init(authenticated: Bool, status: String, expires: Date?, activeConnections: Int?, maxConnections: Int?) {
+        self.authenticated = authenticated; self.status = status; self.expires = expires
+        self.activeConnections = activeConnections; self.maxConnections = maxConnections
+    }
+
+    public static func parse(_ data: Data) -> XtreamAccountStatus? {
+        guard let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let info = j["user_info"] as? [String: Any] else { return nil }
+        return XtreamAccountStatus(authenticated: XtreamParser.int(info["auth"]) == 1,
+                                   status: (info["status"] as? String) ?? "",
+                                   expires: XtreamParser.double(info["exp_date"]).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil },
+                                   activeConnections: XtreamParser.int(info["active_cons"]),
+                                   maxConnections: XtreamParser.int(info["max_connections"]))
+    }
+
+    /// Ce qui empêche de regarder, en clair ; nil si le compte est utilisable.
+    /// `countConnections` : seulement quand un flux vient d'être refusé (sinon ce lecteur peut être la connexion comptée).
+    public func problem(now: Date = Date(), timeZone: TimeZone = .current, countConnections: Bool = true) -> String? {
+        guard authenticated else { return "Identifiants IPTV refusés par le serveur : vérifie l'adresse de la playlist." }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "fr_FR")
+        f.timeZone = timeZone
+        f.dateFormat = "dd/MM/yyyy"
+        switch status.lowercased() {
+        case "expired":
+            return "Abonnement IPTV expiré" + (expires.map { " le \(f.string(from: $0))" } ?? "") + " : renouvelle-le chez ton fournisseur."
+        case "banned": return "Compte IPTV suspendu par le fournisseur (statut « Banned »)."
+        case "disabled": return "Compte IPTV désactivé par le fournisseur (statut « Disabled »)."
+        case "active", "":
+            if let e = expires, e < now { return "Abonnement IPTV expiré le \(f.string(from: e)) : renouvelle-le chez ton fournisseur." }
+            if countConnections, let a = activeConnections, let m = maxConnections, m > 0, a >= m {
+                return "Nombre maximal de connexions atteint (\(a)/\(m)) : un autre appareil regarde déjà avec ce compte."
+            }
+            return nil
+        default: return "Compte IPTV refusé par le serveur (statut « \(status) »)."
+        }
+    }
+}
+
 /// Un film ou une série du catalogue à la demande.
 public struct VODItem: Identifiable, Hashable, Sendable {
     public var id: String
