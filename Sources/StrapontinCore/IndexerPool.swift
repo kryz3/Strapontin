@@ -239,7 +239,14 @@ public actor IndexerPool {
     /// La raison, courte (pour « mise de côté après 3 échecs (…) »).
     static func shortReason(_ e: Error) -> String {
         let m = e.localizedDescription
-        let first = m.split(separator: "\n").first.map(String.init) ?? m
+        var first = m.split(separator: "\n").first.map(String.init) ?? m
+        // « hôte ne répond pas : cause, précisions » → « hôte ne répond pas : cause »
+        let parts = first.components(separatedBy: " : ")
+        if parts.count > 2 { first = parts.prefix(2).joined(separator: " : ") }
+        if let comma = first.range(of: ", ", range: (first.range(of: " : ")?.upperBound ?? first.startIndex)..<first.endIndex) {
+            first = String(first[..<comma.lowerBound])
+        }
+        if first.hasSuffix(".") { first.removeLast() }
         return first.count > 120 ? String(first.prefix(117)) + "…" : first
     }
 

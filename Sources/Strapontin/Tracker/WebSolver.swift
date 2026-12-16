@@ -24,6 +24,8 @@ final class WebSolver: NSObject, ChallengeSolver, WKNavigationDelegate {
         init(web: WKWebView, window: NSWindow) { self.web = web; self.window = window }
     }
     private var slots: [String: Slot] = [:]
+    /// Vérifications en cours : deux à la fois au plus (une rafale de vérifications fait durcir Cloudflare).
+    private var activeClears = 0
     private var janitor: Timer?
 
     /// Hôtes qui attendent un clic « Je suis humain » (affichés sur les sources, avec « Ouvrir la vérification »).
@@ -87,7 +89,9 @@ final class WebSolver: NSObject, ChallengeSolver, WKNavigationDelegate {
     private func clear(_ slot: Slot, host: String, url: URL) async throws {
         if let t = slot.clearing { return try await t.value }
         let t = Task { @MainActor in
-            defer { slot.clearing = nil }
+            while self.activeClears >= 2 { try? await Task.sleep(nanoseconds: 300_000_000) }
+            self.activeClears += 1
+            defer { slot.clearing = nil; self.activeClears -= 1 }
             slot.web.load(URLRequest(url: url))
             let start = Date()
             try? await Task.sleep(nanoseconds: 700_000_000)
@@ -101,7 +105,7 @@ final class WebSolver: NSObject, ChallengeSolver, WKNavigationDelegate {
                 }
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
-            let state = await self.state(slot.web)
+            let state = await self.state(slot.web, deep: true)
             self.trace("\(host) toujours en vérification après 20 s (case : \(state.checkbox))")
             if state.challenge, state.checkbox {
                 slot.pending = url
@@ -117,16 +121,20 @@ final class WebSolver: NSObject, ChallengeSolver, WKNavigationDelegate {
 
     private struct PageState { var challenge: Bool; var checkbox: Bool }
 
-    private func state(_ web: WKWebView) async -> PageState {
-        let js = """
-        [!!(window._cf_chl_opt || document.querySelector('#challenge-form, #challenge-running, #challenge-stage, script[src*="challenge-platform"]')) || /just a moment|un instant/i.test(document.title),
-         !!document.querySelector('iframe[src*="challenges.cloudflare.com"], .cf-turnstile, input[name="cf-turnstile-response"]')]
-        """
-        // le tableau revient en NSNumber : on lit chaque valeur, sans supposer le type
-        let raw = (try? await web.evaluateJavaScript(js)) as? [Any] ?? []
-        let r = raw.map { ($0 as? NSNumber)?.boolValue ?? ($0 as? Bool) ?? false }
-        guard r.count == 2 else { return PageState(challenge: true, checkbox: false) }
-        return PageState(challenge: r[0], checkbox: r[1])
+    /// Où en est la page. Lu dans un monde JavaScript à part (invisible pour les scripts du site) et sans toucher aux
+    /// variables de Cloudflare : la vérification repère qu'on les lit et ne passe plus (constaté en essai).
+    /// `deep` : cherche aussi la case à cocher (une fois, à la fin de l'attente).
+    private func state(_ web: WKWebView, deep: Bool = false) async -> PageState {
+        let js = deep
+            ? "return [document.title, !!document.querySelector('iframe[src*=\"challenges.cloudflare.com\"], .cf-turnstile')]"
+            : "return [document.title, false]"
+        let raw = (try? await web.callAsyncJavaScript(js, arguments: [:], in: nil, contentWorld: .defaultClient)) as? [Any] ?? []
+        let title = (raw.first as? String) ?? ""
+        let box = raw.count > 1 ? ((raw[1] as? NSNumber)?.boolValue ?? false) : false
+        let waiting = title.isEmpty && web.isLoading
+            || title.range(of: "just a moment|un instant|un momento|einen moment|attention required|checking your browser|ddos-guard|un moment",
+                           options: [.regularExpression, .caseInsensitive]) != nil
+        return PageState(challenge: waiting, checkbox: box)
     }
 
     /// La requête, faite par la page (même origine : les cookies de passage partent avec). Données en base64 : un .torrent passe aussi.
@@ -184,7 +192,8 @@ final class WebSolver: NSObject, ChallengeSolver, WKNavigationDelegate {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             while Date().timeIntervalSince(start) < 300, win.isVisible {
                 let st = await self.state(slot.web)
-                if !slot.web.isLoading, !st.challenge {
+                // copie d'essai : la fenêtre reste un moment, le temps de la capture
+                if !slot.web.isLoading, !st.challenge, !EssaiHarness.enabled || Date().timeIntervalSince(start) > 15 {
                     slot.cleared = true
                     slot.pending = nil
                     self.waitingHuman.remove(host)

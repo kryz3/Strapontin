@@ -219,7 +219,7 @@ struct TrackerSettings: View {
                 Text("Sources")
             } footer: {
                 Text("Toutes les sources actives sont interrogées ensemble, et leurs résultats réunis. En cas de doublon, la plus haute dans la liste l'emporte ; si l'une est en panne, les autres répondent quand même. Les sites publics ne demandent ni compte ni clé. Les clés API d'un indexeur privé restent sur ce Mac, dans des fichiers que toi seul peux lire.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondary).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             }
             AccessSettings()
             Section("Suivi automatique") {
@@ -529,7 +529,8 @@ struct SourceAccessStatus: View {
             }
             if let p = model.sidelined[ix.id] {
                 HStack(spacing: 8) {
-                    Label("Mise de côté jusqu'à \(p.until.formatted(date: .omitted, time: .shortened)) après 3 échecs : \(p.reason)",
+                    // la raison est déjà dite juste au-dessus : ici, seulement ce que ça change
+                    Label("Mise de côté jusqu'à \(p.until.formatted(date: .omitted, time: .shortened)) après 3 échecs : les recherches ne l'attendent plus, elle sera revérifiée toute seule",
                           systemImage: "pause.circle.fill")
                         .foregroundStyle(.orange).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                     Button("Réessayer maintenant") { model.retryNow(ix.id) }.controlSize(.small)
@@ -588,7 +589,7 @@ struct AccessSettings: View {
             Text("Accès aux sites")
         } footer: {
             Text("Rien à installer : un site protégé est ouvert par le moteur de Safari, dans une fenêtre invisible. S'il demande de cocher « Je suis humain », la source le dit avec un bouton « Ouvrir la vérification » : un clic, et c'est retenu. FlareSolverr, si tu en as un, est essayé d'abord. Une source qui échoue 3 fois de suite est mise de côté un moment, puis revérifiée toute seule ; les définitions des sites sont remises à jour chaque semaine, et dès qu'un site ne répond plus.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondary).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

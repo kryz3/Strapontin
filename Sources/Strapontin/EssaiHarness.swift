@@ -72,6 +72,17 @@ final class EssaiHarness: ObservableObject {
             if p.count == 2, let w = NSApp.windows.first(where: { $0.title.hasPrefix(p[0]) && $0.contentView != nil }) {
                 snapshot(w, to: p[1])
             } else { print("ESSAI fenêtre introuvable", arg, NSApp.windows.map(\.title)); fflush(stdout) }
+        case "vue-reglages":   // vue-reglages:<chemin.png> : Réglages › Recherche, rendus dans une fenêtre d'essai
+            let host = NSHostingView(rootView: TrackerSettings().frame(width: 720, height: 1300))
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 1300), styleMask: [.titled], backing: .buffered, defer: false)
+            w.title = "Essai réglages"
+            w.isReleasedWhenClosed = false
+            w.contentView = host
+            w.appearance = NSAppearance(named: .darkAqua)
+            w.orderFront(nil)
+            Self.conceal(w)
+            let path = arg
+            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { self.snapshot(w, to: path); w.close() }
         case "reglages":   // reglages:indexer : ouvre les réglages sur cet onglet
             UserDefaults.standard.set(arg, forKey: SettingsTab.key)
             NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
@@ -79,6 +90,31 @@ final class EssaiHarness: ObservableObject {
             TrackerModel.shared.search(arg, kind: nil)
         case "verification":   // verification:<hôte> : comme le bouton « Ouvrir la vérification »
             WebSolver.shared.showChallenge(arg)
+        case "lien":   // lien:<source> : le magnet du premier résultat de cette source (sans rien télécharger)
+            Task {
+                let t = TrackerModel.shared
+                guard let ix = t.indexers.first(where: { $0.name == arg }),
+                      let item = t.results.first(where: { $0.sourceId == ix.id }), let src = t.makeSource(ix) else {
+                    print("ESSAI lien : aucun résultat de", arg); fflush(stdout); return
+                }
+                do {
+                    let p = try await src.fetchTorrent(item)
+                    switch p {
+                    case .magnet(let m): print("ESSAI lien \(arg) : magnet ok (\(m.prefix(60))…) pour", item.title)
+                    case .file(let d, _): print("ESSAI lien \(arg) : fichier .torrent de \(d.count) octets pour", item.title)
+                    }
+                } catch { print("ESSAI lien \(arg) : échec", error.localizedDescription) }
+                fflush(stdout)
+            }
+        case "catalogue":   // vérifie les sites publics de la liste Prowlarr, puis « catalogue-bilan »
+            Task { await TrackerModel.shared.loadCatalog() }
+        case "catalogue-bilan":
+            let t = TrackerModel.shared
+            let pub = t.catalog.filter(\.isPublic)
+            print("ESSAI catalogue publics=\(pub.count) vérifiés=\(pub.filter { t.isVerified($0.id) }.count) écartés=\(pub.filter { t.unsupportedReason($0.id) != nil }.count) en cours=\(t.screening.map { "\($0.done)/\($0.total)" } ?? "non") navigateur=\(t.browserHosts.sorted())")
+            for e in pub { if let r = t.unsupportedReason(e.id) { print("ESSAI écarté \(e.id) | \(r.prefix(160))") } }
+            for e in pub where t.isVerified(e.id) { print("ESSAI ok \(e.id)") }
+            fflush(stdout)
         case "sources-etat":   // état de chaque source, pour le journal d'essai
             Task {
                 let t = TrackerModel.shared

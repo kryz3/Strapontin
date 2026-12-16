@@ -548,7 +548,8 @@ struct ProblemNote: View {
     /// true : quelque chose ne marche pas du tout (orange) ; false : avertissement, le reste fonctionne (gris).
     var blocking = true
     var onClose: (() -> Void)? = nil
-    @State private var open = false
+    /// Copie d'essai : détails ouverts d'emblée, pour les captures (STRAPONTIN_ESSAI_DETAILS).
+    @State private var open = EssaiHarness.enabled && ProcessInfo.processInfo.environment["STRAPONTIN_ESSAI_DETAILS"] != nil
 
     /// Un texte sur plusieurs lignes : la première sert de résumé, les autres de détails.
     init(_ text: String, blocking: Bool = true, onClose: (() -> Void)? = nil) {
@@ -591,9 +592,22 @@ struct ProblemNote: View {
 extension ProblemNote {
     /// Sources en panne alors que d'autres ont répondu : résumé « 2 sources n'ont pas répondu », une par ligne en détail.
     static func sources(_ lines: String, blocking: Bool = false) -> ProblemNote {
-        let n = lines.split(separator: "\n").count
-        let names = lines.split(separator: "\n").compactMap { $0.split(separator: ":").first.map { String($0).trimmingCharacters(in: .whitespaces) } }
-        let summary = n == 1 ? "\(names.first ?? "Une source") n'a pas répondu" : "\(n) sources n'ont pas répondu (\(names.joined(separator: ", ")))"
-        return ProblemNote(summary: summary, details: lines, blocking: blocking)
+        ProblemNote(summary: sourcesSummary(lines), details: lines, blocking: blocking)
+    }
+
+    /// « AniSource n'a pas répondu · 1337x mise de côté » : celles en panne, et celles qu'on n'attend plus pour l'instant.
+    static func sourcesSummary(_ lines: String) -> String {
+        var failed: [String] = [], paused: [String] = []
+        for l in lines.split(separator: "\n") {
+            guard let c = l.range(of: " : ") else { continue }
+            let name = String(l[..<c.lowerBound]).trimmingCharacters(in: .whitespaces)
+            if l[c.upperBound...].hasPrefix("mise de côté") { paused.append(name) } else { failed.append(name) }
+        }
+        var parts: [String] = []
+        if failed.count == 1 { parts.append("\(failed[0]) n'a pas répondu") }
+        if failed.count > 1 { parts.append("\(failed.count) sources n'ont pas répondu (\(failed.joined(separator: ", ")))") }
+        if paused.count == 1 { parts.append("\(paused[0]) mise de côté après 3 échecs") }
+        if paused.count > 1 { parts.append("\(paused.count) sources mises de côté après 3 échecs (\(paused.joined(separator: ", ")))") }
+        return parts.isEmpty ? "Une source n'a pas répondu" : parts.joined(separator: " · ")
     }
 }

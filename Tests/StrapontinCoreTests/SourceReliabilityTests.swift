@@ -75,6 +75,12 @@ final class SourceReliabilityTests: XCTestCase {
         XCTAssertTrue(f.first?.message.hasPrefix("mise de côté jusqu'à ") == true, f.first?.message ?? "")
     }
 
+    func testSidelineReasonIsShort() {
+        let e = SiteIndexerError.unreachable("mort.test", reason: SecureDNS.deadDomain)
+        XCTAssertEqual(IndexerPool.shortReason(e), "mort.test ne répond pas : nom de domaine introuvable")
+        XCTAssertEqual(IndexerPool.shortReason(SiteIndexerError.http(503, host: "x.test")), "x.test répond 503 (le site est en panne de son côté)")
+    }
+
     func testFlareSolverrAddressAndDownMessage() async {
         XCTAssertNil(FlareSolverr(address: "  "))
         XCTAssertEqual(FlareSolverr(address: "localhost:8191")?.address.absoluteString, "http://localhost:8191/v1")

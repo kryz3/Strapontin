@@ -425,7 +425,7 @@ final class TrackerModel: ObservableObject {
                 } else {
                     // rien pour ce titre (site d'animés…) : la page des derniers ajouts dit si le site se lit
                     let latest = try await s.search("", categories: [], limit: 100, offset: 0)
-                    t = Trial(message: "✓ Site lu (\(latest.count) derniers ajouts), rien pour « \(Self.trialTitle) »\(via)",
+                    t = Trial(message: "✓ Site lu (\(latest.count) \(latest.count > 1 ? "derniers ajouts" : "dernier ajout")), rien pour « \(Self.trialTitle) »\(via)",
                               ok: true, permanent: false)
                 }
             }
