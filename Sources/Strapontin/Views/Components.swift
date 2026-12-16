@@ -539,3 +539,61 @@ struct SectionMessage: View {
         .padding(.horizontal, Theme.margin)
     }
 }
+
+/// Un problème à signaler, jamais coupé : le résumé (première ligne), et « Détails » pour le reste
+/// (une source en panne par ligne, la cause complète). Couleurs : orange = ça bloque, gris = le reste marche.
+struct ProblemNote: View {
+    let summary: String
+    var details: String? = nil
+    /// true : quelque chose ne marche pas du tout (orange) ; false : avertissement, le reste fonctionne (gris).
+    var blocking = true
+    var onClose: (() -> Void)? = nil
+    @State private var open = false
+
+    /// Un texte sur plusieurs lignes : la première sert de résumé, les autres de détails.
+    init(_ text: String, blocking: Bool = true, onClose: (() -> Void)? = nil) {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        summary = lines.first ?? text
+        details = lines.count > 1 ? lines.dropFirst().joined(separator: "\n") : nil
+        self.blocking = blocking
+        self.onClose = onClose
+    }
+
+    init(summary: String, details: String?, blocking: Bool = true, onClose: (() -> Void)? = nil) {
+        self.summary = summary; self.details = details; self.blocking = blocking; self.onClose = onClose
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: blocking ? "exclamationmark.triangle.fill" : "exclamationmark.circle")
+                    .foregroundStyle(blocking ? Color.orange : .secondary)
+                Text(summary).foregroundStyle(blocking ? Color.orange : .secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                if details != nil {
+                    Button(open ? "Masquer" : "Détails") { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } }
+                        .buttonStyle(.link).font(.system(size: 12))
+                }
+                Spacer(minLength: 0)
+                if let onClose {
+                    Button(action: onClose) { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)) }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Masquer")
+                }
+            }
+            if open, let details {
+                Text(details).font(.system(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.leading, 24)
+            }
+        }
+    }
+}
+
+extension ProblemNote {
+    /// Sources en panne alors que d'autres ont répondu : résumé « 2 sources n'ont pas répondu », une par ligne en détail.
+    static func sources(_ lines: String, blocking: Bool = false) -> ProblemNote {
+        let n = lines.split(separator: "\n").count
+        let names = lines.split(separator: "\n").compactMap { $0.split(separator: ":").first.map { String($0).trimmingCharacters(in: .whitespaces) } }
+        let summary = n == 1 ? "\(names.first ?? "Une source") n'a pas répondu" : "\(n) sources n'ont pas répondu (\(names.joined(separator: ", ")))"
+        return ProblemNote(summary: summary, details: lines, blocking: blocking)
+    }
+}

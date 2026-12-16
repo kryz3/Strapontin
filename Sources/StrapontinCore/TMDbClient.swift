@@ -1,12 +1,22 @@
 import Foundation
 
 public enum TMDbError: LocalizedError {
-    case badKey, http(Int), rateLimited
+    case badKey, http(Int), rateLimited, unreachable(String)
     public var errorDescription: String? {
         switch self {
-        case .badKey: return "Clé TMDb refusée. Vérifie-la dans les réglages."
-        case .http(let c): return "TMDb a répondu \(c)."
+        case .badKey: return "Clé TMDb refusée : vérifie-la dans les réglages."
+        case .http(let c): return "TMDb répond \(c) (\(NetworkReason.http(c)))."
         case .rateLimited: return "TMDb limite les requêtes, réessaie plus tard."
+        case .unreachable(let r): return "TMDb ne répond pas : \(r)."
+        }
+    }
+
+    /// Une panne qui touche toute l'app (fiches, affiches, Découvrir), pas une seule requête.
+    public var isLasting: Bool {
+        switch self {
+        case .badKey, .unreachable: return true
+        case .http(let c): return c >= 500
+        case .rateLimited: return false
         }
     }
 }
@@ -64,7 +74,25 @@ public final class TMDbClient: @unchecked Sendable {
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
+    /// État de TMDb après chaque requête : nil = ça marche, sinon la panne (pour un bandeau qui reste tant qu'elle dure).
+    nonisolated(unsafe) public static var onHealth: (@Sendable (TMDbError?) -> Void)?
+
     private func fetch(_ path: String, _ params: [String: String]) async throws -> Data {
+        do {
+            let d = try await fetchOnce(path, params)
+            Self.onHealth?(nil)
+            return d
+        } catch let e as TMDbError {
+            Self.onHealth?(e)
+            throw e
+        } catch let e as URLError where e.code != .cancelled {
+            let t = TMDbError.unreachable(NetworkReason.describe(e))
+            Self.onHealth?(t)
+            throw t
+        }
+    }
+
+    private func fetchOnce(_ path: String, _ params: [String: String]) async throws -> Data {
         var comps = URLComponents(string: "https://api.themoviedb.org/3" + path)!
         var items = params.map { URLQueryItem(name: $0.key, value: $0.value) }
         items.append(URLQueryItem(name: "language", value: language))

@@ -13,6 +13,13 @@ struct PlayItem: Hashable {
     var progressKey: String? = nil
 }
 
+/// « Lecture impossible » : la cause, dite en clair, et si réessayer a un sens.
+struct PlayFailure: Equatable {
+    var title: String
+    var reason: String
+    var canRetry: Bool
+}
+
 struct LiveInfo: Hashable {
     var entry: IPTVEntry
     var alternates: [String]
@@ -84,6 +91,8 @@ final class PlayerModel: ObservableObject {
     @Published var mini = false
     /// Chaîne en direct (nil pour un film ou un épisode).
     @Published var live: LiveDisplay?
+    /// Film, épisode ou fichier qui ne se lit pas : pourquoi, et quoi faire (nil = tout va bien).
+    @Published var playFailure: PlayFailure?
     /// Saisie d'un numéro de chaîne en cours (« 1 », « 12 »…).
     @Published var typedNumber: String?
     @Published var audioTracks: [Track] = []
@@ -183,6 +192,8 @@ final class PlayerController: NSObject, NSWindowDelegate {
     var watchdog = LiveWatchdog()
     var liveEnded = false
     var liveFailedFlag = false
+    /// Échecs d'ouverture du titre en cours (hors direct) : un réessai discret, puis on dit pourquoi.
+    var openFailures = 0
     /// Pourquoi le direct est arrêté, quand le serveur le dit (abonnement expiré…) : pas de réparation en boucle.
     var liveFailureReason: String?
     /// Une vérification « pourquoi le flux échoue » est en cours (une seule par panne).
@@ -272,8 +283,14 @@ final class PlayerController: NSObject, NSWindowDelegate {
         }
         player.onEndOfFile = { [weak self] in self?.endOfFile() }
         player.onEndFile = { [weak self] error, eof in
-            guard let self, self.isLive else { return }
-            if error { self.liveFailedFlag = true } else if eof { self.liveEnded = true }
+            guard let self else { return }
+            if self.isLive {
+                if error { self.liveFailedFlag = true } else if eof { self.liveEnded = true }
+            } else if error {
+                // un fichier, un film ou un épisode qui ne s'ouvre pas (ou dont le flux coupe) : on le dit,
+                // au lieu de laisser un écran noir
+                self.playbackFailed()
+            }
         }
         player.onLeftEndOfFile = { [weak self] in
             guard let self, self.endCard.ended else { return }
@@ -387,6 +404,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
     func loadCurrent() {
         let item = queue[index]
         finishedCurrent = false
+        if model.playFailure != nil { model.playFailure = nil }
         loaded = false
         changing = false
         markers = PlaybackMarkers()
@@ -588,6 +606,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
             self.model.chapters = chapters
             if duration > 0 { self.model.duration = duration }
             self.loaded = true
+            self.openFailures = 0
             self.refresh()
         }
     }

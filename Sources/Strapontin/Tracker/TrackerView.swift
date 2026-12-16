@@ -28,13 +28,11 @@ struct TrackerView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden().frame(width: 360).padding(10)
                 if let e = model.error {
-                    Label(e, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange).padding(.horizontal, 12).padding(.bottom, 6)
+                    ProblemNote(e).padding(.horizontal, 12).padding(.bottom, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else if let w = model.sourceWarnings {
-                    // une source en panne : les résultats des autres restent affichés
-                    Label("Source indisponible, résultats des autres sources seulement. \(w)", systemImage: "exclamationmark.circle")
-                        .foregroundStyle(.secondary).font(.callout).lineLimit(3)
+                    // une source en panne : les résultats des autres restent affichés ; une par ligne dans « Détails »
+                    ProblemNote.sources(w).font(.callout)
                         .padding(.horizontal, 12).padding(.bottom, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

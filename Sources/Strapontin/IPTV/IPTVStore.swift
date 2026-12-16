@@ -189,7 +189,7 @@ final class IPTVStore: ObservableObject {
     private func saveState() {
         let s = State(favorites: favorites, recents: Array(recents.prefix(30)), progress: progress, streams: streams)
         if let data = try? JSONEncoder().encode(s) {
-            FileManager.default.createFile(atPath: stateURL.path, contents: data, attributes: [.posixPermissions: 0o600])
+            Persist.save(data, to: stateURL, what: "tes favoris et reprises IPTV", privateFile: true)
         }
     }
 

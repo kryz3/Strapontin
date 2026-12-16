@@ -21,6 +21,13 @@ public enum NetworkReason {
         }
     }
 
+    /// Une erreur quelconque, en phrase pour l'utilisateur : la cause réseau en clair plutôt que le texte du système.
+    public static func message(_ error: Error) -> String {
+        guard error is URLError else { return error.localizedDescription }
+        let r = describe(error)
+        return "Connexion impossible : " + r + "."
+    }
+
     /// Sens d'un code HTTP d'erreur, pour l'utilisateur.
     public static func http(_ code: Int) -> String {
         switch code {

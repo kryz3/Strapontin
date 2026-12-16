@@ -25,6 +25,9 @@ final class TrackerModel: ObservableObject {
     @Published var results: [TorznabItem] = []
     @Published var searching = false
     @Published var error: String?
+    /// Erreur du suivi automatique (vérification des sorties, rattrapage d'un titre suivi), séparée de celles d'une
+    /// recherche ou d'un téléchargement fait à la main ; dit quel titre est concerné.
+    @Published var autoError: String?
     @Published var lastCheck: Date?
     @Published var log: [String] = []
 
@@ -191,7 +194,7 @@ final class TrackerModel: ObservableObject {
             try? FileManager.default.createDirectory(at: catalogFile.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? JSONEncoder().encode(l).write(to: catalogFile)
         } catch {
-            if catalog.isEmpty { catalogError = "Liste indisponible : \(error.localizedDescription)" }
+            if catalog.isEmpty { catalogError = "Liste indisponible : \(NetworkReason.message(error))" }
         }
         catalogProgress = nil
         screenCatalog()
@@ -269,7 +272,7 @@ final class TrackerModel: ObservableObject {
     nonisolated static func screen(_ id: String) async -> Screen {
         let def: SiteDefinition
         do { def = try await SiteDefinition.fetch(id).definition } catch {
-            if error is SiteDefinition.DefinitionUnreadable { return .unsupported(error.localizedDescription, days: 30) }
+            if error is SiteDefinition.DefinitionUnreadable { return .unsupported(NetworkReason.message(error), days: 30) }
             return .unknown   // GitHub injoignable : on réessaiera
         }
         if let r = def.unsupportedReason { return .unsupported("Ce site \(r).", days: 30) }
@@ -290,7 +293,7 @@ final class TrackerModel: ObservableObject {
             // définitif (Cloudflare…) : un mois ; ne répond pas ou page changée : on revérifie dans quelques jours
             return .unsupported(e.localizedDescription, days: e.isPermanent ? 30 : 3)
         } catch {
-            return .unsupported(error.localizedDescription, days: 3)
+            return .unsupported(NetworkReason.message(error), days: 3)
         }
     }
 
@@ -304,8 +307,8 @@ final class TrackerModel: ObservableObject {
         let def: SiteDefinition
         do { def = try await loadDefinition(e.id, for: ix.id) } catch {
             removeIndexer(ix.id)
-            if error is SiteDefinition.DefinitionUnreadable { unsupportedSites[e.id] = Unsupported(reason: error.localizedDescription, date: Date()) }
-            return "Non ajouté : " + error.localizedDescription
+            if error is SiteDefinition.DefinitionUnreadable { unsupportedSites[e.id] = Unsupported(reason: NetworkReason.message(error), date: Date()) }
+            return "Non ajouté : " + NetworkReason.message(error)
         }
         if let r = def.unsupportedReason {
             removeIndexer(ix.id)
@@ -399,7 +402,7 @@ final class TrackerModel: ObservableObject {
         } catch let e as SiteIndexerError {
             t = Trial(message: e.localizedDescription, ok: false, permanent: e.isPermanent)
         } catch {
-            t = Trial(message: error.localizedDescription, ok: false, permanent: false)
+            t = Trial(message: NetworkReason.message(error), ok: false, permanent: false)
         }
         lastTests[ix.id] = t.message
         return t
@@ -426,13 +429,20 @@ final class TrackerModel: ObservableObject {
 
     /// Sources en panne lors de la dernière recherche, à afficher sans masquer les résultats des autres.
     @Published private(set) var sourceWarnings: String?
+    /// Fiche : les sources qui n'ont pas répondu à la recherche de ses versions (une par ligne).
+    @Published private(set) var versionFailures: [String: String] = [:]
 
     private func noteFailures(_ p: IndexerPool) async {
-        // les sources actives qu'on n'a pas pu interroger le disent aussi, au lieu d'être ignorées en silence
+        sourceWarnings = await failureLines(p)
+    }
+
+    /// Les sources qui n'ont pas répondu à la dernière recherche, une par ligne (« Nom : raison ») ; nil si aucune.
+    /// Les sources actives qu'on n'a pas pu interroger le disent aussi, au lieu d'être ignorées en silence.
+    private func failureLines(_ p: IndexerPool) async -> String? {
         let idle = indexers.filter { $0.enabled && $0.kind == .site && siteDefinition($0) == nil }
             .map { (name: $0.name, message: "aucune définition chargée, source ignorée (Réglages › Recherche)") }
         let f = await p.failures + idle
-        sourceWarnings = f.isEmpty ? nil : f.map { "\($0.name) : \($0.message)" }.joined(separator: "\n")
+        return f.isEmpty ? nil : f.map { "\($0.name) : \($0.message)" }.joined(separator: "\n")
     }
 
     // MARK: recherche manuelle
@@ -498,7 +508,7 @@ final class TrackerModel: ObservableObject {
         searching = true
         error = nil
         Task {
-            do { try await op() } catch { self.error = error.localizedDescription }
+            do { try await op() } catch { self.error = NetworkReason.message(error) }
             searching = false
         }
     }
@@ -530,6 +540,7 @@ final class TrackerModel: ObservableObject {
         Self.journal("\(what) : \(items.count) résultats, \(ranked.count) retenus · [\(t.names.joined(separator: ", "))] " + (await t.report).joined(separator: " · ")
                       + " · ex. : " + items.prefix(3).map(\.releaseName).joined(separator: " | "))
         if media.kind == .movie { noteVersions(ranked.count, for: media.key) }
+        versionFailures[media.key] = await failureLines(t)
         return ranked
     }
 
@@ -645,7 +656,7 @@ final class TrackerModel: ObservableObject {
     func grabManually(_ item: TorznabItem, to dest: String?) {
         let media = searchContext
         Task {
-            do { error = nil; try await grab(item, to: dest ?? destination(for: media?.kind), media: media) } catch { self.error = error.localizedDescription }
+            do { error = nil; try await grab(item, to: dest ?? destination(for: media?.kind), media: media) } catch { self.error = NetworkReason.message(error) }
         }
     }
 
@@ -674,7 +685,7 @@ final class TrackerModel: ObservableObject {
                     try await grab(r.item, to: destination(for: media.kind), media: media)
                     // avant d'enlever « Envoi… », sinon « Télécharger » réapparaît un instant
                     await DownloadsModel.shared.refresh()
-                } catch { grabErrors[key] = error.localizedDescription }
+                } catch { grabErrors[key] = NetworkReason.message(error) }
                 sending[r.id] = nil
             }
         }
@@ -747,9 +758,10 @@ final class TrackerModel: ObservableObject {
             let items = try await t.search("", kind: nil, limit: 100)
             for f in await t.failures { note("✗ \(f.name) : \(f.message)") }
             lastCheck = Date()
+            autoError = nil
             await apply(items, follows: follows)
         } catch {
-            self.error = error.localizedDescription
+            autoError = "Vérification des nouveautés pour tes \(follows.count) suivis impossible.\n" + NetworkReason.message(error)
         }
     }
 
@@ -762,7 +774,7 @@ final class TrackerModel: ObservableObject {
                                        imdbId: f.imdbId, tvdbId: f.tvdbId)
             await apply(items, follows: [f])
         } catch {
-            self.error = error.localizedDescription
+            autoError = "Suivi de « \(f.title) » : recherche des épisodes impossible.\n" + NetworkReason.message(error)
         }
     }
 
@@ -805,7 +817,7 @@ final class TrackerModel: ObservableObject {
             do {
                 try await grab(dec.item, to: destination(for: dec.follow.kind), follow: dec.follow)
             } catch {
-                note("✗ \(dec.item.releaseName) : \(error.localizedDescription)")
+                note("✗ \(dec.item.releaseName) : \(NetworkReason.message(error))")
             }
         }
     }
@@ -828,7 +840,7 @@ final class TrackerModel: ObservableObject {
 
     private func saveState() {
         let s = State(follows: follows, history: Array(history.suffix(2000)), prefs: prefs)
-        if let data = try? JSONEncoder().encode(s) { try? data.write(to: stateURL, options: .atomic) }
+        if let data = try? JSONEncoder().encode(s) { Persist.save(data, to: stateURL, what: "tes suivis et préférences de téléchargement") }
     }
 }
 

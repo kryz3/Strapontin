@@ -69,7 +69,7 @@ final class SeriesModel: ObservableObject {
                 tmdbSeasons = await c.seasonNumbers(tvId: tmdbId)
                 detailed = !tmdbSeasons.isEmpty
             } catch {
-                if media == nil { loadFailed = error.localizedDescription }
+                if media == nil { loadFailed = NetworkReason.message(error) }
             }
         }
         loading = task
@@ -119,7 +119,7 @@ final class SeriesModel: ObservableObject {
             releaseErrors[season] = nil
             releasesDate[season] = Date()
             episodeDate = episodeDate.filter { $0.key.season != season }
-        } catch { releaseErrors[season] = error.localizedDescription }
+        } catch { releaseErrors[season] = NetworkReason.message(error) }
         loadingReleases.remove(season)
     }
 
@@ -141,7 +141,7 @@ final class SeriesModel: ObservableObject {
                 releases[season] = all.sorted(by: RankedRelease.better)
                 releaseErrors[season] = nil
                 episodeDate[k] = Date()
-            } catch { releaseErrors[season] = error.localizedDescription }
+            } catch { releaseErrors[season] = NetworkReason.message(error) }
             searchingEpisodes.remove(k)
         }
     }

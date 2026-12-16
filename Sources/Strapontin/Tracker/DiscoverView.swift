@@ -85,7 +85,7 @@ struct DiscoverRows: View {
                 rows = [("Films tendance", try await tm), ("Séries tendance", try await tt),
                         ("Films populaires", try await pm), ("Séries populaires", try await pt)]
             } catch {
-                self.error = error.localizedDescription
+                self.error = NetworkReason.message(error)
             }
         }
     }
@@ -567,7 +567,7 @@ struct PreviewDetailView: View {
                     media = m
                     Perf.log("fiche \(kind.rawValue):\(tmdbId)", since: t0)
                     await loadVersions(m)
-                } catch { self.error = error.localizedDescription }
+                } catch { self.error = NetworkReason.message(error) }
             }
             // langue, qualité ou tailles changées (pour ce titre ou dans Mes préférences) : la meilleure version change
             .onChange(of: "\(String(describing: prefs.choice(key)))|\(String(describing: prefs.mine))") { _, _ in
@@ -621,8 +621,7 @@ struct PreviewDetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) { primaryButtons(m) }
             if let e = tracker.grabErrors[key] {
-                Label("Téléchargement impossible : \(e)", systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 13)).foregroundStyle(.orange).lineLimit(2)
+                ProblemNote("Téléchargement impossible : \(e)").font(.system(size: 13))
             }
         }
     }
@@ -760,10 +759,16 @@ struct PreviewDetailView: View {
                     .simultaneousGesture(TapGesture().onEnded { tracker.searchContext = m })
             }
             if let versionsError {
-                Label(versionsError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            } else if !loadingVersions && versions.isEmpty {
-                Text("Rien à télécharger pour l'instant. Ajoute-le à Ma liste (+) pour le récupérer dès sa sortie.")
-                    .foregroundStyle(.secondary)
+                ProblemNote(versionsError)
+            } else {
+                if !loadingVersions && versions.isEmpty {
+                    Text("Rien à télécharger pour l'instant. Ajoute-le à Ma liste (+) pour le récupérer dès sa sortie.")
+                        .foregroundStyle(.secondary)
+                }
+                // des sources n'ont pas répondu : « rien trouvé » n'est peut-être pas « rien n'existe »
+                if !loadingVersions, let f = tracker.versionFailures[m.key] {
+                    ProblemNote.sources(f, blocking: versions.isEmpty).font(.system(size: 12))
+                }
             }
             if versionsOpen {
             VStack(spacing: 2) {
@@ -789,7 +794,7 @@ struct PreviewDetailView: View {
         loadingVersions = true
         versionsError = nil
         do { versions = try await tracker.versions(for: m) }
-        catch { versionsError = error.localizedDescription; versions = [] }
+        catch { versionsError = NetworkReason.message(error); versions = [] }
         loadingVersions = false
     }
 }
@@ -958,9 +963,12 @@ struct TrackerResultsSheet: View {
                 Button("Fermer") { isPresented = false }.keyboardShortcut(.cancelAction)
             }
             if let e = searchError ?? tracker.grabErrors[media.key].map({ "Téléchargement impossible : \($0)" }) {
-                Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                ProblemNote(e)
             }
             if !loading && versions.isEmpty && searchError == nil { Text("Aucune version à télécharger trouvée.").foregroundStyle(.secondary) }
+            if !loading, searchError == nil, let f = tracker.versionFailures[media.key] {
+                ProblemNote.sources(f, blocking: versions.isEmpty).font(.system(size: 12))
+            }
             ScrollView {
                 VStack(spacing: 2) {
                     ForEach(Array(versions.enumerated()), id: \.element.id) { i, r in
@@ -976,7 +984,7 @@ struct TrackerResultsSheet: View {
         .frame(width: 760, height: 520)
         .background(Theme.background)
         .task {
-            do { versions = try await tracker.versions(for: media) } catch { searchError = error.localizedDescription }
+            do { versions = try await tracker.versions(for: media) } catch { searchError = NetworkReason.message(error) }
             loading = false
         }
     }
@@ -1084,7 +1092,7 @@ struct PersonView: View {
         .task(id: personId) {
             guard details == nil else { return }
             guard let c = tmdbClient() else { error = "Ajoute une clé TMDb dans les réglages."; return }
-            do { details = try await c.person(personId) } catch { self.error = error.localizedDescription }
+            do { details = try await c.person(personId) } catch { self.error = NetworkReason.message(error) }
         }
     }
 

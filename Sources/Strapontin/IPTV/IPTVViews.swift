@@ -35,8 +35,19 @@ struct LiveTVView: View {
                         Image(systemName: "wifi.exclamationmark").font(.system(size: 34)).foregroundStyle(.secondary)
                         Text("Chaînes indisponibles").font(.system(size: 20, weight: .bold))
                         Text(e).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 520)
-                        Button("Réessayer") { Task { await store.reload(force: true) } }
-                            .buttonStyle(.borderedProminent).controlSize(.large)
+                            .textSelection(.enabled)
+                        // compte expiré, suspendu, identifiants refusés : réessayer n'y changera rien, les réglages si
+                        let account = IPTVAccountText.isAccountProblem(e)
+                        HStack(spacing: 12) {
+                            if account {
+                                SettingsButton(tab: .iptv) { Text("Réglages IPTV") }.buttonStyle(.borderedProminent).controlSize(.large)
+                                Button("Réessayer") { Task { await store.reload(force: true) } }.controlSize(.large)
+                            } else {
+                                Button("Réessayer") { Task { await store.reload(force: true) } }
+                                    .buttonStyle(.borderedProminent).controlSize(.large)
+                                SettingsButton(tab: .iptv) { Text("Réglages IPTV") }.controlSize(.large)
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity).padding(.top, 60)
                 } else if !query.isEmpty {
@@ -71,8 +82,13 @@ struct LiveTVView: View {
                         SkeletonShelf(title: "Chaînes")
                     } else {
                         if let e = store.error {
-                            Label(e, systemImage: "exclamationmark.triangle.fill").font(.system(size: 13)).foregroundStyle(.orange)
-                                .padding(.horizontal, Theme.margin)
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                ProblemNote(e).font(.system(size: 13))
+                                if IPTVAccountText.isAccountProblem(e) {
+                                    SettingsButton(tab: .iptv) { Text("Réglages IPTV").font(.system(size: 12, weight: .semibold)) }
+                                }
+                            }
+                            .padding(.horizontal, Theme.margin)
                         }
                         LazyVStack(alignment: .leading, spacing: 36) {
                             ForEach(groups, id: \.0) { g, list in
@@ -806,5 +822,13 @@ struct LiveGuideView: View {
             .frame(width: CGFloat(hours * 60) * perMinute, height: 46, alignment: .leading)
             .clipped()
         }
+    }
+}
+
+/// Reconnaît un message de compte IPTV (expiré, suspendu, identifiants) : là, « Réessayer » ne sert à rien.
+enum IPTVAccountText {
+    static func isAccountProblem(_ message: String) -> Bool {
+        let m = message.lowercased()
+        return ["abonnement iptv", "compte iptv", "identifiants iptv", "identifiants refusés", "connexions atteint"].contains { m.contains($0) }
     }
 }

@@ -192,12 +192,18 @@ final class TorrentEngine: ObservableObject {
         _ = done.wait(timeout: .now() + 2)
     }
 
+    /// Le journal du moteur intégré, ouvert depuis un message d'erreur.
+    static var logURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Strapontin/Transmission/transmission.log")
+    }
+
     enum EngineError: LocalizedError {
         case missing, noStart, qbitOff, busy
         var errorDescription: String? {
             switch self {
             case .missing: return "Le moteur de téléchargement est absent de l'app. Réinstalle Strapontin, ou passe sur qBittorrent dans les réglages."
-            case .noStart: return "Le moteur de téléchargement n'a pas démarré. Journal : ~/Library/Application Support/Strapontin/Transmission/transmission.log"
+            case .noStart: return "Le moteur de téléchargement n'a pas démarré. Son journal dit pourquoi (bouton « Ouvrir le journal »)."
             case .busy: return "Le moteur de téléchargement est occupé et ne répond pas encore ; nouvel essai dans un instant."
             case .qbitOff: return "Branche qBittorrent dans les réglages, ou repasse sur le moteur intégré."
             }

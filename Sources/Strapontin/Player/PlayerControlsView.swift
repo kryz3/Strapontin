@@ -21,6 +21,8 @@ protocol PlayerActions: AnyObject {
     func zapBack()
     func toggleFavoriteChannel()
     func retryLive()
+    func retryPlayback()
+    func close()
     /// Direct : changer de qualité (variante de la chaîne).
     func selectQuality(_ variantID: String)
     /// Film ou épisode en streaming : changer de version (VF, VOSTFR, 4K…) à la même position.
@@ -185,6 +187,29 @@ struct PlayerControlsView: View {
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(30)
                     .allowsHitTesting(false)
+            }
+            if let f = model.playFailure {
+                VStack(spacing: 14) {
+                    Image(systemName: "exclamationmark.triangle").font(.system(size: 38, weight: .light))
+                    Text("Lecture impossible").font(.system(size: 20, weight: .bold))
+                    Text(f.reason).font(.system(size: 13)).foregroundStyle(.white.opacity(0.8))
+                        .multilineTextAlignment(.center).frame(maxWidth: 420).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 12) {
+                        if f.canRetry { Button("Réessayer", action: actions.retryPlayback).buttonStyle(GlassCapsule()) }
+                        // les autres sources du titre (fichier téléchargé, autre version en streaming)
+                        let others = model.versions.filter { $0.id != model.currentVersion }
+                        if !others.isEmpty {
+                            Menu("Autre source") {
+                                ForEach(others) { o in Button(o.label) { actions.selectVersion(o.id) } }
+                            }
+                            .menuStyle(.borderlessButton).fixedSize().buttonStyle(GlassCapsule())
+                        }
+                        Button("Fermer", action: actions.close).buttonStyle(GlassCapsule())
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(30)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
             }
             if let live = model.live, live.failed {
                 VStack(spacing: 14) {

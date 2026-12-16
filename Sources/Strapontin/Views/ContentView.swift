@@ -306,11 +306,28 @@ struct StatusPill: View {
     @EnvironmentObject var store: LibraryStore
     var body: some View {
         VStack(spacing: 8) {
-            if let e = store.lastError {
+            // panne TMDb qui dure : reste affichée tant qu'elle dure (fiches, affiches et Découvrir en dépendent)
+            if let t = store.tmdbProblem {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(t).font(.system(size: 12, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                        Text("Fiches, affiches et Découvrir ne se mettent pas à jour en attendant.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    SettingsButton(tab: .metadata) { Text("Réglages").font(.system(size: 12, weight: .semibold)) }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 9)
+                .background(.regularMaterial, in: Capsule())
+                .frame(maxWidth: 640)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let e = store.lastError, e != store.tmdbProblem {
                 // une erreur : ⚠, fermeture, et un raccourci vers les réglages quand c'est la clé TMDb
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text(e).font(.system(size: 12, weight: .medium)).lineLimit(2)
+                    Text(e).font(.system(size: 12, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 560, alignment: .leading)
                     if e.contains("TMDb") { SettingsButton(tab: .metadata) { Text("Réglages").font(.system(size: 12, weight: .semibold)) } }
                     Button { store.lastError = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)) }
                         .buttonStyle(.plain).foregroundStyle(.secondary).help("Fermer")
@@ -332,6 +349,7 @@ struct StatusPill: View {
         .padding(.bottom, 18)
         .animation(.easeInOut, value: store.status.isEmpty)
         .animation(.easeInOut, value: store.lastError)
+        .animation(.easeInOut, value: store.tmdbProblem)
     }
 }
 
@@ -457,19 +475,14 @@ struct GridPage<Controls: View>: View {
     }
 }
 
-/// Erreur du suivi automatique (vérification des sorties, envoi au moteur…) : sa place est avec les téléchargements,
+/// Erreur du suivi automatique (vérification des sorties, rattrapage d'un titre) : sa place est avec les téléchargements,
 /// pas sur la fiche d'un titre qui n'y est pour rien.
 struct TrackerErrorNote: View {
     @ObservedObject private var tracker = TrackerModel.shared
 
     var body: some View {
-        if let e = tracker.error {
-            HStack(spacing: 10) {
-                Label("Téléchargements : \(e)", systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 13)).foregroundStyle(.orange).lineLimit(2)
-                Button { tracker.error = nil } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Masquer")
-            }
+        if let e = tracker.autoError {
+            ProblemNote(e) { tracker.autoError = nil }.font(.system(size: 13))
         }
     }
 }

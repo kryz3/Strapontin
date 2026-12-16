@@ -18,11 +18,25 @@ final class LibraryStore: ObservableObject {
     /// Dernière erreur à montrer (clé TMDb refusée, correction impossible…) : à part de l'activité en cours,
     /// avec son propre bouton de fermeture ; elle s'efface seule après quelques secondes.
     @Published var lastError: String?
+    /// Panne TMDb qui dure (clé refusée, injoignable, serveur en panne) : bandeau fixe tant qu'elle dure.
+    @Published var tmdbProblem: String?
+
+    /// Branché une fois : chaque requête TMDb dit si ça marche ; une panne durable s'affiche, un succès l'efface.
+    func watchTMDb() {
+        TMDbClient.onHealth = { e in
+            let text = e.flatMap { $0.isLasting ? $0.localizedDescription : nil }
+            Task { @MainActor in
+                let s = LibraryStore.shared
+                if e == nil || text != nil, s.tmdbProblem != text { s.tmdbProblem = text }
+            }
+        }
+    }
 
     func report(_ message: String) {
         lastError = message
         let shown = message
-        DispatchQueue.main.asyncAfter(deadline: .now() + 9) { [weak self] in
+        // le temps de lire (il reste fermable à la main)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
             if self?.lastError == shown { self?.lastError = nil }
         }
     }
@@ -42,6 +56,7 @@ final class LibraryStore: ObservableObject {
     }
 
     private init() {
+        defer { watchTMDb() }
         let fm = FileManager.default
         supportDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Strapontin")
         cacheDir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Strapontin")
@@ -66,7 +81,7 @@ final class LibraryStore: ObservableObject {
         let saved = Saved(files: files, media: Array(media.values))
         let url = dbURL
         Task.detached(priority: .utility) {
-            if let data = try? JSONEncoder().encode(saved) { try? data.write(to: url, options: .atomic) }
+            if let data = try? JSONEncoder().encode(saved) { Persist.save(data, to: url, what: "ta bibliothèque") }
         }
     }
 

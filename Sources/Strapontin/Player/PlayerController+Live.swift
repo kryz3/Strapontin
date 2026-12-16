@@ -171,6 +171,60 @@ extension PlayerController {
         }
     }
 
+    /// Hors direct : la lecture a échoué. Un flux réseau a droit à un réessai discret ; ensuite (ou tout de suite
+    /// pour un fichier), on cherche la cause et on l'affiche avec Réessayer / Autre source.
+    func playbackFailed() {
+        guard index < queue.count, !closing else { return }
+        let item = queue[index]
+        let position = loaded ? model.position : item.start
+        openFailures += 1
+        let remote = item.path.hasPrefix("http")
+        if remote, openFailures == 1 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, self.index < self.queue.count, self.queue[self.index].path == item.path else { return }
+                self.queue[self.index].start = position
+                self.loadCurrent()
+            }
+            return
+        }
+        model.playFailure = PlayFailure(title: item.title, reason: "Recherche de la cause…", canRetry: true)
+        Task { [weak self] in
+            let why = await Self.failureReason(item.path)
+            guard let self, self.index < self.queue.count, self.queue[self.index].path == item.path else { return }
+            self.queue[self.index].start = position
+            self.model.playFailure = PlayFailure(title: item.title, reason: why.text, canRetry: why.retry)
+        }
+    }
+
+    /// La cause d'un échec de lecture, en clair ; `retry` : réessayer a-t-il un sens.
+    static func failureReason(_ path: String) async -> (text: String, retry: Bool) {
+        if !path.contains("://") || path.hasPrefix("file://") {
+            let p = path.hasPrefix("file://") ? (URL(string: path)?.path ?? path) : path
+            let name = (p as NSString).lastPathComponent
+            guard FileManager.default.fileExists(atPath: p) else {
+                let dir = (p as NSString).deletingLastPathComponent
+                return FileManager.default.fileExists(atPath: dir)
+                    ? ("Fichier introuvable : « \(name) » a été déplacé, renommé ou supprimé.", false)
+                    : ("Le dossier de « \(name) » n'est plus accessible (disque externe débranché ?).", true)
+            }
+            guard FileManager.default.isReadableFile(atPath: p) else {
+                return ("Strapontin n'a pas le droit de lire « \(name) » (droits du fichier).", false)
+            }
+            return ("« \(name) » ne peut pas être lu : fichier incomplet, abîmé ou dans un format non pris en charge.", false)
+        }
+        // streaming : le serveur dit-il pourquoi (compte expiré, accès refusé) ?
+        if let why = await IPTVStore.diagnoseStream(path, userAgent: "", referer: "") { return (why, false) }
+        return ("Le serveur de streaming ne répond pas ou a coupé la lecture. Réessaie, ou choisis une autre source.", true)
+    }
+
+    /// « Réessayer » après « Lecture impossible » : même titre, même position.
+    func retryPlayback() {
+        guard index < queue.count else { return }
+        openFailures = 1   // pas de second réessai discret : l'utilisateur attend une réponse
+        model.playFailure = nil
+        loadCurrent()
+    }
+
     func retryLive() {
         liveFailureReason = nil
         liveDiagnosing = false

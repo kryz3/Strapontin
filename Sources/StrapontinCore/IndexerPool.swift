@@ -127,6 +127,14 @@ public actor IndexerPool {
     public struct NoAnswer: LocalizedError {
         public var errorDescription: String? { "aucune réponse" }
     }
+    /// Aucune source n'a répondu : la raison de chacune, une par ligne.
+    public struct AllSourcesFailed: LocalizedError {
+        public var failures: [(name: String, message: String)]
+        public var errorDescription: String? {
+            "Aucune source n'a répondu :\n" + failures.map { "• \($0.name) : \($0.message)" }.joined(separator: "\n")
+        }
+    }
+
     public struct SourceTimeout: LocalizedError {
         public var errorDescription: String? { "pas de réponse à temps" }
     }
@@ -182,7 +190,8 @@ public actor IndexerPool {
         }
         failures = failed
         report = lines
-        if lists.isEmpty, let firstError { throw firstError }
+        // toutes en panne : chacune dit pourquoi (pas seulement la première)
+        if lists.isEmpty, let firstError { throw failed.count > 1 ? AllSourcesFailed(failures: failed) : firstError }
         return Self.merge(lists)
     }
 
