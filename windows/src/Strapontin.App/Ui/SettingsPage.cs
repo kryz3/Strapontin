@@ -455,13 +455,17 @@ static class S
 
         var testIcon = new ContentControl { VerticalAlignment = VerticalAlignment.Center };
         var testText = K.Text("", 12, null, FicheUi.Orange, wrap: true);
+        // ce que la ligne dit de la source : essai en cours ou dernier essai, sinon pourquoi elle est ignorée
+        string? Shown() => SourceTests.GetValueOrDefault(ix.Id) ?? m.LastTest(ix.Id)
+            ?? (ix.Kind == IndexerKind.Site && ix.Enabled && def == null ? TrackerModel.NoDefinition : null);
         void ShowTest()
         {
-            var test = SourceTests.GetValueOrDefault(ix.Id);
+            var test = Shown();
             testIcon.Content = test == null ? null
                 : test == "…" ? K.Spinner(16)
                 : Icons.Make(test.StartsWith('✓') ? Icons.Check : Icons.Warning, 14, test.StartsWith('✓') ? FicheUi.Green : FicheUi.Orange).Tip(test);
-            testText.Text = test is { } x && x != "…" && !x.StartsWith('✓') ? x : "";
+            testText.Text = test is { } x && x != "…" ? x : "";
+            testText.Foreground = test is { } y && y.StartsWith('✓') ? Theme.Secondary : FicheUi.Orange;
             testText.Visibility = testText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         async void RunTest()
@@ -510,9 +514,12 @@ static class S
                 Test(def == null ? "Charger la définition" : "Mettre à jour la définition", async () =>
                 {
                     var d = await m.LoadDefinition(ix.Id, definitionName);
-                    return $"✓ Définition « {d.Name} » chargée";
+                    if (d.UnsupportedReason is { } why) return $"Définition « {d.Name} » chargée, mais ce site {why} : Strapontin ne peut pas l'utiliser.";
+                    // définition chargée : on vérifie tout de suite que le site se lit vraiment
+                    var r = await m.Test(m.Indexers.FirstOrDefault(x => x.Id == ix.Id) ?? ix);
+                    return $"Définition « {d.Name} » chargée. {r}";
                 }),
-                def == null ? null : K.Text($"{def.Name} : {(def.RequiresLogin ? "demande un compte, non géré" : "site public")}", 12, null, Theme.Secondary),
+                def == null ? null : K.Text($"{def.Name} : {(def.UnsupportedReason is { } why ? why + ", non géré" : "site public")}", 12, null, Theme.Secondary),
                 Field("Adresse du site", () => ix.Endpoint, v => m.Update(ix.Id, x => x.Endpoint = v), def?.Links.FirstOrDefault() ?? "https://site.exemple/"),
                 K.Text("Le nom du fichier de définition chez Prowlarr (sans .yml), ou l'adresse d'un fichier de définition. Adresse vide = celle de la définition ; ces sites changent souvent de domaine, mets ici le nouveau.", 12, null, Theme.Secondary, wrap: true),
             ]
@@ -615,6 +622,7 @@ static class SiteCatalogDialog
         var adding = new HashSet<string>();
         var query = new TextBox { PlaceholderText = "Rechercher (nom, langue, films, séries, animés…)" };
         var showAll = new CheckBox { Content = "Sites à compte", MinWidth = 0 };
+        var showUnsupported = new CheckBox { MinWidth = 0, FontSize = 12 };
         Reactive? body = null;
         UIElement Row(SiteCatalog.Entry e)
         {
@@ -624,7 +632,9 @@ static class SiteCatalogDialog
             if (!e.IsPublic) title.Children.Add(K.Text("compte requis", 11, null, FicheUi.Orange).Also(x => x.VerticalAlignment = VerticalAlignment.Center));
             var text = K.V(3, title);
             if (e.Description.Length > 0) text.Children.Add(K.Text(e.Description, 12, null, Theme.Secondary, lines: 2));
-            if (results.GetValueOrDefault(e.Id) is { } r) text.Children.Add(K.Text(r, 12, null, r.StartsWith('✓') ? FicheUi.Green : FicheUi.Orange, lines: 2));
+            if (results.GetValueOrDefault(e.Id) is { } r) text.Children.Add(K.Text(r, 12, null, r.StartsWith('✓') ? FicheUi.Green : FicheUi.Orange, wrap: true));
+            else if (m.UnsupportedReason(e.Id) is { } why) text.Children.Add(K.Text("Ne marche pas : " + why, 12, null, Theme.Secondary, wrap: true));
+            else if (e.IsPublic && !m.IsVerified(e.Id)) text.Children.Add(K.Text("Vérification en cours…", 12, null, Theme.White(0.35)));
             UIElement right;
             if (adding.Contains(e.Id)) right = K.Spinner(18);
             else if (m.HasSite(e.Id)) right = K.Label("Ajouté", Icons.Check, 12, null, Theme.Secondary);
@@ -640,8 +650,11 @@ static class SiteCatalogDialog
                     adding.Remove(e.Id);
                     body.Rebuild();
                 });
-                b.IsEnabled = e.IsPublic;
-                right = b.Tip(e.IsPublic ? "Ajouter et essayer ce site" : "Ce site demande un compte : pas encore géré");
+                b.IsEnabled = e.IsPublic && m.IsVerified(e.Id);
+                right = b.Tip(!e.IsPublic ? "Ce site demande un compte : pas encore géré"
+                    : m.UnsupportedReason(e.Id) != null ? "Strapontin ne sait pas lire ce site"
+                    : !m.IsVerified(e.Id) ? "Vérification en cours : une vraie recherche est faite avant de le proposer"
+                    : "Ajouter ce site : une vraie recherche est faite avant, il n'est gardé que s'il peut marcher");
             }
             ((FrameworkElement)right).VerticalAlignment = VerticalAlignment.Center;
             var c = K.Columns("*,Auto", text, right);
@@ -661,22 +674,39 @@ static class SiteCatalogDialog
                            K.Text("Une fois par semaine, quelques secondes.", 11, null, Theme.Secondary))
                     .Also(x => { x.HorizontalAlignment = HorizontalAlignment.Center; x.VerticalAlignment = VerticalAlignment.Center; });
             }
-            var list = SiteCatalog.Filter(m.Catalog.Where(e => showAll.IsChecked == true || e.IsPublic), query.Text);
+            // seuls les sites vérifiés (une vraie recherche a marché) sont proposés ; ceux en cours de vérification
+            // apparaissent sans pouvoir être ajoutés ; ceux qui ne marchent pas, seulement sur demande
+            var hidden = m.Catalog.Count(e => m.UnsupportedReason(e.Id) != null);
+            showUnsupported.Content = $"Montrer aussi les sites qui ne marchent pas ({hidden})";
+            var list = SiteCatalog.Filter(m.Catalog.Where(e => (showAll.IsChecked == true || e.IsPublic)
+                                                               && (showUnsupported.IsChecked == true || m.UnsupportedReason(e.Id) == null)), query.Text)
+                .OrderBy(e => m.IsVerified(e.Id) ? 0 : 1).ToList();
             if (list.Count == 0)
                 return K.Text("Aucun site ne correspond.", 13, null, Theme.Secondary).Also(x => { x.HorizontalAlignment = HorizontalAlignment.Center; x.VerticalAlignment = VerticalAlignment.Center; });
             // les 300 premiers : la recherche affine
             var v = new StackPanel { Spacing = 0 };
             foreach (var e in list.Take(300)) v.Children.Add(Row(e));
-            return new ScrollViewer { Content = v, Padding = new Thickness(0, 0, 14, 0) };
+            var scroll = new ScrollViewer { Content = v, Padding = new Thickness(0, 0, 14, 0) };
+            if (m.Screening is not { } sc) return scroll;
+            var g = new Grid { RowSpacing = 6 };
+            g.RowDefinitions.Add(new RowDefinition());
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var status = K.H(8, K.Spinner(14), K.Text($"Vérification des sites : {sc.Done} / {sc.Total}", 12, null, Theme.Secondary));
+            Grid.SetRow(status, 1);
+            g.Children.Add(scroll);
+            g.Children.Add(status);
+            return g;
         }
         body = new Reactive(Build, Reactive.On(m, nameof(TrackerModel.Catalog), nameof(TrackerModel.CatalogProgress), nameof(TrackerModel.CatalogError),
-                                               nameof(TrackerModel.Indexers)));
+                                               nameof(TrackerModel.Indexers), nameof(TrackerModel.Screening)));
         query.TextChanged += (_, _) => body.Rebuild();
         showAll.Checked += (_, _) => body.Rebuild();
         showAll.Unchecked += (_, _) => body.Rebuild();
+        showUnsupported.Checked += (_, _) => body.Rebuild();
+        showUnsupported.Unchecked += (_, _) => body.Rebuild();
         var top = K.V(10,
             K.Text("Des sites sans compte ni clé, décrits par Prowlarr et lus directement par Strapontin. Ajoute-en plusieurs : ils sont interrogés ensemble.", 13, null, Theme.Secondary, wrap: true),
-            K.Columns("*,Auto", query, showAll.Pad(10, 0, 0, 0)));
+            K.Columns("*,Auto", query, showAll.Pad(10, 0, 0, 0)), showUnsupported);
         var grid = new Grid { Width = 520, Height = 520, RowSpacing = 12 };
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition());

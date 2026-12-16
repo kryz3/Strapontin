@@ -7,17 +7,67 @@ using AngleSharp.Html.Parser;
 
 namespace Strapontin.Core;
 
-public sealed class SiteIndexerException(string message, SiteIndexerException.Reason reason) : Exception(message)
+public sealed class SiteIndexerException : Exception
 {
-    public enum Reason { NeedsLogin, UnsupportedMethod, Unreachable, Http, Challenge, NoMagnet }
-    public Reason Why { get; } = reason;
+    public enum Reason { NeedsLogin, UnsupportedMethod, Unreachable, Http, Challenge, LayoutChanged, NoMagnet, AllAddressesFailed }
+    public Reason Why { get; }
+    public string Host { get; init; } = "";
+    /// AllAddressesFailed : l'erreur de la première adresse (celle des réglages si elle est forcée).
+    public SiteIndexerException? First { get; init; }
+    public List<string> Others { get; init; } = [];
+
+    SiteIndexerException(string message, Reason why) : base(message) { Why = why; }
 
     public static SiteIndexerException NeedsLogin() => new("Ce site demande un compte : seuls les sites publics sont gérés comme source « site ».", Reason.NeedsLogin);
-    public static SiteIndexerException UnsupportedMethod() => new("Ce site cherche par formulaire (POST) : pas encore géré.", Reason.UnsupportedMethod);
-    public static SiteIndexerException Unreachable(string h) => new($"Site injoignable ({h}). L'adresse a peut-être changé : mets la nouvelle dans les réglages.", Reason.Unreachable);
-    public static SiteIndexerException Http(int c) => new($"Le site a répondu {c}. L'adresse a peut-être changé.", Reason.Http);
-    public static SiteIndexerException Challenge(string h) => new($"{h} affiche une vérification anti-robot : il ne peut pas être lu automatiquement pour l'instant.", Reason.Challenge);
+    /// Méthode de recherche que le moteur ne sait pas faire (ni GET ni POST).
+    public static SiteIndexerException UnsupportedMethod(string m) =>
+        new($"Ce site cherche avec la méthode « {m.ToUpperInvariant()} », que Strapontin ne gère pas.", Reason.UnsupportedMethod);
+    /// Hôte, et la vraie cause réseau (DNS, délai, TLS…).
+    public static SiteIndexerException Unreachable(string h, string reason) =>
+        new($"{h} ne répond pas : {reason}.", Reason.Unreachable) { Host = h, Detail = reason };
+    public static SiteIndexerException Http(int c, string h) =>
+        new($"{h} répond {c} ({NetworkReason.Http(c)}).", Reason.Http) { Host = h, Code = c };
+    public static SiteIndexerException Challenge(string h) =>
+        new($"{h} est protégé par Cloudflare (vérification anti-robot) : Strapontin ne peut pas le lire. Désactive cette source ou choisis un autre site.", Reason.Challenge) { Host = h };
+    /// Le site répond, mais sa page ne correspond plus à la définition (aucune ligne de résultats reconnue).
+    public static SiteIndexerException LayoutChanged(string h) =>
+        new($"{h} répond, mais sa page ne correspond plus à la définition Prowlarr (aucun résultat reconnu). Mets la définition à jour dans les réglages, ou retire ce site.", Reason.LayoutChanged) { Host = h };
     public static SiteIndexerException NoMagnet() => new("Lien de téléchargement introuvable sur la page du torrent.", Reason.NoMagnet);
+
+    /// Toutes les adresses ont échoué.
+    public static SiteIndexerException AllAddressesFailed(SiteIndexerException first, string? forced, List<string> others)
+    {
+        var s = first.Message;
+        if (forced != null) s = $"L'adresse mise dans les réglages ({forced}) ne marche pas : " + s;
+        if (others.Count == 0)
+        {
+            if (forced != null) s += " La définition ne propose pas d'autre adresse : vide le champ « Adresse du site » ou mets la nouvelle.";
+        }
+        else s += " Autres adresses de la définition essayées, sans succès : " + string.Join(" ; ", others) + ".";
+        return new(s, Reason.AllAddressesFailed) { First = first, Others = others, Host = first.Host };
+    }
+
+    string Detail { get; init; } = "";
+    int Code { get; init; }
+
+    /// Échec qui ne passera pas en réessayant (le site est protégé, ou le moteur ne sait pas le lire).
+    /// « page non reconnue » n'en fait pas partie : elle peut venir d'un site momentanément vide.
+    public bool IsPermanent => Why switch
+    {
+        Reason.NeedsLogin or Reason.UnsupportedMethod or Reason.Challenge => true,
+        Reason.AllAddressesFailed => First?.Why == Reason.Challenge && Others.All(o => o.Contains("Cloudflare")),
+        _ => false,
+    };
+
+    /// Court, pour la liste des adresses essayées.
+    internal string Short => Why switch
+    {
+        Reason.Unreachable => $"{Host} ({Detail})",
+        Reason.Http => $"{Host} ({Code})",
+        Reason.Challenge => $"{Host} (Cloudflare)",
+        Reason.LayoutChanged => $"{Host} (page non reconnue)",
+        _ => Message,
+    };
 }
 
 /// Source « site » : un site public lu d'après sa définition Cardigann (voir SiteDefinition). Même moteur que sur Mac.
@@ -28,17 +78,46 @@ public sealed class SiteIndexer : IIndexerSource
     public Uri Base { get; }
     readonly SiteDefinition definition;
     readonly HttpClient http;
+    /// Adresse forcée dans les réglages, et différente de celle de la définition.
+    readonly bool forced;
+    /// Adresse de repli qui a marché (celle des réglages ne répondant plus) : essayée en premier ensuite.
+    Uri? working;
+    /// Dernière vérification « la page des derniers ajouts se lit » : distingue « rien pour ce titre »
+    /// de « la page ne correspond plus à la définition ».
+    (DateTime Date, bool Readable)? layoutCheck;
+
+    /// L'adresse réellement utilisée (celle des réglages, ou une adresse de repli de la définition).
+    public string ActiveAddress => (working ?? Base).Host;
+
+    internal static Uri? Normalize(string s)
+    {
+        var a = s.Trim();
+        if (a.Length == 0) return null;
+        if (!a.Contains("://")) a = "https://" + a;
+        if (!a.EndsWith('/')) a += "/";
+        return Uri.TryCreate(a, UriKind.Absolute, out var u) ? u : null;
+    }
+
+    /// Adresses à essayer, dans l'ordre : celle qui a marché, celle des réglages, puis celles de la définition.
+    internal List<Uri> Candidates
+    {
+        get
+        {
+            var output = new List<Uri>();
+            foreach (var u in new[] { working, Base }.OfType<Uri>().Concat(definition.Links.Select(Normalize).OfType<Uri>()))
+                if (!output.Contains(u)) output.Add(u);
+            return [.. output.Take(4)];
+        }
+    }
 
     /// `address` : adresse du site (vide = la première de la définition ; les sites publics changent souvent de domaine).
     public SiteIndexer(SiteDefinition definition, string address, List<int>? movieCategories = null, List<int>? tvCategories = null,
                        HttpMessageHandler? handler = null)
     {
         this.definition = definition;
-        var a = address.Trim();
-        if (a.Length == 0) a = definition.Links.FirstOrDefault() ?? "";
-        if (!a.Contains("://")) a = "https://" + a;
-        if (!a.EndsWith('/')) a += "/";
-        Base = Uri.TryCreate(a, UriKind.Absolute, out var u) ? u : new Uri("https://invalid.invalid/");
+        var given = address.Trim();
+        Base = Normalize(given.Length == 0 ? definition.Links.FirstOrDefault() ?? "" : given) ?? new Uri("https://invalid.invalid/");
+        forced = given.Length > 0 && Normalize(given) != (definition.Links.FirstOrDefault() is { } l ? Normalize(l) : null);
         MovieCategories = movieCategories is { Count: > 0 } ? movieCategories : TorznabClient.DefaultMovieCategories;
         TvCategories = tvCategories is { Count: > 0 } ? tvCategories : TorznabClient.DefaultTVCategories;
         http = new HttpClient(handler ?? new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.All }) { Timeout = TimeSpan.FromSeconds(20) };
@@ -93,27 +172,64 @@ public sealed class SiteIndexer : IIndexerSource
         return [.. items.Where(i => i.Categories.Count == 0 || i.Categories.Any(c => families.Contains(c / 1000)))];
     }
 
-    internal Dictionary<string, string> Values(string keywords)
+    internal Dictionary<string, string> Values(string keywords, Uri? site = null)
     {
         var v = new Dictionary<string, string>();
         foreach (var (k, d) in definition.Settings) v["Config." + k] = d;
         var kw = SiteFilters.Apply(definition.KeywordsFilters, keywords.Trim());
         v["Keywords"] = kw;
         v["Query.Keywords"] = kw;
-        v["Config.sitelink"] = Base.ToString();
+        v["Config.sitelink"] = (site ?? working ?? Base).ToString();
         return v;
     }
+
+    /// Une page de résultats lue : les résultats, et le nombre de lignes trouvées par le sélecteur de la définition.
+    internal sealed record Page(List<TorznabItem> Items, int Rows);
 
     async Task<List<TorznabItem>> Run(string keywords)
     {
         if (definition.RequiresLogin) throw SiteIndexerException.NeedsLogin();
-        if (definition.SearchMethod != "get") throw SiteIndexerException.UnsupportedMethod();
-        var v = Values(keywords);
+        var started = DateTime.UtcNow;
+        var failures = new List<(Uri Site, SiteIndexerException Error)>();
+        var candidates = Candidates;
+        for (var n = 0; n < candidates.Count; n++)
+        {
+            var site = candidates[n];
+            // les adresses de repli : seulement s'il reste du temps (la recherche entière a un délai)
+            if (n > 0 && (DateTime.UtcNow - started).TotalSeconds > 12) break;
+            try
+            {
+                var found = await Run(keywords, site);
+                if (site != Base || working != null) working = site == Base ? null : site;
+                return found;
+            }
+            catch (SiteIndexerException e) when (e.Why is SiteIndexerException.Reason.Unreachable or SiteIndexerException.Reason.Http
+                                                  or SiteIndexerException.Reason.Challenge)
+            {
+                failures.Add((site, e));
+            }
+            // une autre erreur vient de la définition elle-même : une autre adresse n'y changera rien
+        }
+        if (failures.Count == 0) throw SiteIndexerException.Unreachable(Base.Host, "aucune adresse");
+        var primary = failures.FirstOrDefault(f => f.Site == Base) is { Error: not null } p ? p : failures[0];
+        var others = failures.Where(f => f.Site != primary.Site).Select(f => f.Error.Short).ToList();
+        if (failures.Count == 1 && !forced) throw primary.Error;
+        throw SiteIndexerException.AllAddressesFailed(primary.Error, forced && primary.Site == Base ? Base.Host : null, others);
+    }
+
+    string Method(Dictionary<string, string> v) => SiteTemplate.Render(definition.SearchMethod, v).Trim().ToLowerInvariant();
+
+    async Task<List<TorznabItem>> Run(string keywords, Uri site)
+    {
+        var v = Values(keywords, site);
+        var method = Method(v);
+        if (method is not ("get" or "post" or "")) throw SiteIndexerException.UnsupportedMethod(method);
+        var post = method == "post";
         // plusieurs pages de recherche (page 2, ou une par catégorie) : les deux premières, sans doublon
         var urls = new List<Uri>();
         foreach (var p in definition.SearchPaths)
         {
-            var u = SearchUrl(v, p);
+            var u = SearchUrl(v, p, site, post);
             if (!urls.Contains(u)) urls.Add(u);
             if (urls.Count == 2) break;
         }
@@ -122,43 +238,86 @@ public sealed class SiteIndexer : IIndexerSource
         for (var n = 0; n < urls.Count; n++)
         {
             if (n > 0 && definition.RequestDelay > 0) await Task.Delay(TimeSpan.FromSeconds(Math.Min(definition.RequestDelay, 3)));
-            List<TorznabItem> items;
-            try
-            {
-                var body = await Get(urls[n]);
-                items = definition.ResponseJson ? ParseJson(body, v) : Parse(body, v);
-            }
+            Page page;
+            try { page = ParsePage(await Get(urls[n], post ? FormBody(v) : null), v); }
             catch (Exception) when (n > 0) { break; }
-            foreach (var it in items) if (ids.Add(it.Id)) all.Add(it);
-            if (items.Count == 0) break;
+            // rien de lu : soit le site n'a rien pour ce titre, soit sa page ne colle plus à la définition.
+            // La page des derniers ajouts tranche (elle a toujours des résultats).
+            if (n == 0 && page.Items.Count == 0)
+            {
+                bool latest;
+                if (keywords.Trim().Length == 0) latest = false;
+                else
+                {
+                    try { latest = await LatestReadable(site); }
+                    catch (Exception) { latest = true; }
+                }
+                if (!latest) throw SiteIndexerException.LayoutChanged(site.Host);
+            }
+            foreach (var it in page.Items) if (ids.Add(it.Id)) all.Add(it);
+            if (page.Items.Count == 0) break;
         }
         return all;
     }
 
-    internal Uri SearchUrl(Dictionary<string, string> v, string? template = null)
+    /// Rien trouvé pour un titre : la page des derniers ajouts se lit-elle ? Si non, c'est la page qui a changé,
+    /// pas le titre qui manque. Gardé une heure.
+    async Task<bool> LatestReadable(Uri site)
     {
+        if (layoutCheck is { } c && (DateTime.UtcNow - c.Date).TotalSeconds < 3600) return c.Readable;
+        var v = Values("", site);
+        var post = Method(v) == "post";
+        var page = ParsePage(await Get(SearchUrl(v, definition.SearchPath, site, post), post ? FormBody(v) : null), v);
+        var readable = page.Items.Count > 0;
+        layoutCheck = (DateTime.UtcNow, readable);
+        return readable;
+    }
+
+    internal Page ParsePage(string body, Dictionary<string, string> v)
+    {
+        var rows = 0;
+        var items = definition.ResponseJson ? ParseJson(body, v, out rows) : Parse(body, v, out rows);
+        return new Page(items, rows);
+    }
+
+    internal string FormBody(Dictionary<string, string> v) =>
+        string.Join("&", definition.SearchInputs.Where(i => i.Key != "$raw")
+            .Select(i => $"{Uri.EscapeDataString(i.Key)}={Uri.EscapeDataString(SiteTemplate.Render(i.Value, v))}"));
+
+    internal Uri SearchUrl(Dictionary<string, string> v, string? template = null, Uri? site = null, bool post = false)
+    {
+        site ??= working ?? Base;
         // les mots-clés vont dans le chemin : on les encode avant de rendre le modèle
         var pathValues = new Dictionary<string, string>(v);
         foreach (var k in new[] { "Keywords", "Query.Keywords" }) if (v.TryGetValue(k, out var x)) pathValues[k] = Uri.EscapeDataString(x);
         var path = SiteTemplate.Render(template ?? definition.SearchPath, pathValues).TrimStart('/');
-        var url = new Uri(Base, path);
-        var inputs = definition.SearchInputs.Where(i => i.Key != "$raw")
+        var url = new Uri(site, path);
+        // POST : les champs vont dans le corps de la requête, pas dans l'adresse
+        var inputs = post ? [] : definition.SearchInputs.Where(i => i.Key != "$raw")
             .Select(i => $"{Uri.EscapeDataString(i.Key)}={Uri.EscapeDataString(SiteTemplate.Render(i.Value, v))}").ToList();
         if (inputs.Count > 0)
             url = new Uri(url + (url.Query.Length > 0 ? "&" : "?") + string.Join("&", inputs));
         return url;
     }
 
-    async Task<string> Get(Uri url)
+    async Task<string> Get(Uri url, string? form = null)
     {
         HttpResponseMessage resp;
-        try { resp = await http.GetAsync(url); }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException) { throw SiteIndexerException.Unreachable(url.Host); }
+        try
+        {
+            if (form != null)
+                resp = await http.PostAsync(url, new StringContent(form, System.Text.Encoding.UTF8, "application/x-www-form-urlencoded"));
+            else resp = await http.GetAsync(url);
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            throw SiteIndexerException.Unreachable(url.Host, NetworkReason.Describe(e));
+        }
         using (resp)
         {
             var body = await resp.Content.ReadAsStringAsync();
             if (IsChallenge(body, resp)) throw SiteIndexerException.Challenge(url.Host);
-            if ((int)resp.StatusCode >= 400) throw SiteIndexerException.Http((int)resp.StatusCode);
+            if ((int)resp.StatusCode >= 400) throw SiteIndexerException.Http((int)resp.StatusCode, url.Host);
             return body;
         }
     }
@@ -172,11 +331,15 @@ public sealed class SiteIndexer : IIndexerSource
 
     // lecture de la page de résultats
 
-    internal List<TorznabItem> Parse(string html, Dictionary<string, string> values)
+    internal List<TorznabItem> Parse(string html, Dictionary<string, string> values) => Parse(html, values, out _);
+
+    internal List<TorznabItem> Parse(string html, Dictionary<string, string> values, out int rows)
     {
         var doc = new HtmlParser().ParseDocument(html);
         var output = new List<TorznabItem>();
-        foreach (var row in Css.All(doc, SiteTemplate.Render(definition.RowsSelector, values)))
+        var found = Css.All(doc, SiteTemplate.Render(definition.RowsSelector, values));
+        rows = found.Count;
+        foreach (var row in found)
         {
             var v = new Dictionary<string, string>(values);
             var ok = true;
@@ -225,7 +388,9 @@ public sealed class SiteIndexer : IIndexerSource
 
     // lecture d'une réponse JSON (API)
 
-    internal List<TorznabItem> ParseJson(string body, Dictionary<string, string> values)
+    internal List<TorznabItem> ParseJson(string body, Dictionary<string, string> values) => ParseJson(body, values, out _);
+
+    internal List<TorznabItem> ParseJson(string body, Dictionary<string, string> values, out int count)
     {
         JsonNode? root;
         try { root = JsonNode.Parse(body); } catch (JsonException) { throw TorznabException.NotTorznab(); }
@@ -247,6 +412,7 @@ public sealed class SiteIndexer : IIndexerSource
             }
             else rows.Add((r, null));
         }
+        count = rows.Count;
         var output = new List<TorznabItem>();
         foreach (var (row, parent) in rows)
         {
@@ -263,7 +429,7 @@ public sealed class SiteIndexer : IIndexerSource
             }
             if (!ok || Item(v) is not { } item) continue;
             // l'API d'un grand site répond une ligne factice quand il n'y a rien
-            if (item.InfoHash is { } h && h.All(c => c == '0')) continue;
+            if (item.InfoHash is { } h && h.All(c => c == '0')) { count--; continue; }
             output.Add(item);
         }
         return output;
@@ -324,19 +490,21 @@ public sealed class SiteIndexer : IIndexerSource
         $"magnet:?xt=urn:btih:{hash.ToLowerInvariant()}&dn={Uri.EscapeDataString(name)}"
         + string.Concat(PublicTrackers.Select(tr => "&tr=" + Uri.EscapeDataString(tr)));
 
-    string? Absolute(string? s)
+    string? Absolute(string? s, string? site = null)
     {
         if (string.IsNullOrEmpty(s)) return null;
         if (s.StartsWith("magnet:")) return s;
-        return Uri.TryCreate(Base, s, out var u) ? u.ToString() : null;
+        var b = site != null && Uri.TryCreate(site, UriKind.Absolute, out var sb) ? sb : working ?? Base;
+        return Uri.TryCreate(b, s, out var u) ? u.ToString() : null;
     }
 
     TorznabItem? Item(Dictionary<string, string> v)
     {
         string? R(string k) => v.TryGetValue("Result." + k, out var x) && x.Length > 0 ? x : null;
         if (R("title") is not { } title) return null;
-        var download = Absolute(R("download") ?? R("magnet"));
-        var details = Absolute(R("details") ?? R("comments"));
+        v.TryGetValue("Config.sitelink", out var siteLink);
+        var download = Absolute(R("download") ?? R("magnet"), siteLink);
+        var details = Absolute(R("details") ?? R("comments"), siteLink);
         if (download == null && details == null) return null;
         var cats = new List<int>();
         if (R("category") is { } c)
@@ -399,7 +567,10 @@ public sealed class SiteIndexer : IIndexerSource
             if ((int)resp.StatusCode >= 400) throw SiteIndexerException.NoMagnet();
             data = await resp.Content.ReadAsByteArrayAsync();
         }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException) { throw SiteIndexerException.Unreachable(url.Host); }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            throw SiteIndexerException.Unreachable(url.Host, NetworkReason.Describe(e));
+        }
         if (data.Length == 0 || data[0] != (byte)'d') throw SiteIndexerException.NoMagnet();
         var safe = string.Join("_", name.Split(['/', '\\', ':']));
         return new TorrentPayload.File(data, safe + ".torrent");

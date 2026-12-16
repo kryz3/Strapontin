@@ -45,6 +45,8 @@ public sealed record LiveDisplay(string Name, string? Logo, int? Number, string 
 {
     public bool Reconnecting { get; init; }
     public bool Failed { get; init; }
+    /// Cause dite par le serveur (abonnement expiré, accès refusé) : affichée à la place du message générique.
+    public string? FailureReason { get; init; }
     public IReadOnlyList<ChannelVariant> Qualities { get; init; } = [];
     public string? CurrentQuality { get; init; }
     /// Message discret quelques secondes (« Qualité réduite : HD »).

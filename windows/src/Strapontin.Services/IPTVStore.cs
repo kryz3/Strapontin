@@ -304,9 +304,12 @@ public sealed class IPTVStore : Observable
             }
             catch (Exception e)
             {
+                // pas de journal avec l'adresse : seulement le nom de la playlist. Un compte expiré ou suspendu
+                // est dit tel quel, plutôt qu'une erreur réseau.
+                string? why = null;
+                if (XtreamAccount.FromPlaylistUrl(p.Source) is { } account) why = await AccountProblem(account, p);
                 await UiThread.Switch();
-                // pas de journal avec l'adresse : seulement le nom de la playlist
-                Error = $"« {p.Name} » : {Explain(e)}"
+                Error = $"« {p.Name} » : {why ?? Explain(e)}"
                     + (live.ContainsKey(p.Id) ? " En attendant, la dernière liste chargée reste utilisable." : "");
             }
         }
@@ -501,6 +504,45 @@ public sealed class IPTVStore : Observable
             default:
                 return error.Message;
         }
+    }
+
+    /// L'état du compte Xtream (expiré, suspendu, connexions pleines…) en clair ; null s'il est utilisable ou injoignable.
+    public static async Task<string?> AccountProblem(XtreamAccount account, IPTVPlaylist? p, bool countConnections = false)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var resp = await Http.SendAsync(Request(account.StatusUrl, p), cts.Token);
+            return XtreamAccountStatus.Parse(await resp.Content.ReadAsStringAsync(cts.Token))?.Problem(countConnections: countConnections);
+        }
+        catch (Exception) { return null; }
+    }
+
+    /// Un flux qui a échoué : pourquoi, si le serveur le dit (compte expiré, accès refusé). null = panne ordinaire,
+    /// la réparation automatique continue.
+    public static async Task<string?> DiagnoseStream(string streamUrl, string userAgent, string referer)
+    {
+        if (!streamUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return null;
+        int code;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var req = new HttpRequestMessage(HttpMethod.Get, streamUrl);
+            req.Headers.TryAddWithoutValidation("User-Agent", userAgent.Length > 0 ? userAgent : LiveOptions.DefaultUserAgent);
+            if (referer.Length > 0) req.Headers.TryAddWithoutValidation("Referer", referer);
+            req.Headers.TryAddWithoutValidation("Range", "bytes=0-0");
+            // seulement l'en-tête : on ne télécharge pas le flux
+            using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            code = (int)resp.StatusCode;
+        }
+        catch (Exception) { return null; }
+        if (!(code is >= 400 and < 500 || code >= 800)) return null;
+        var account = XtreamAccount.FromStreamUrl(streamUrl)
+            ?? Shared.Playlists.Select(x => XtreamAccount.FromPlaylistUrl(x.Source)).OfType<XtreamAccount>().FirstOrDefault();
+        if (account != null && await AccountProblem(account, null, countConnections: true) is { } why) return why;
+        return code is 401 or 403
+            ? $"Le serveur IPTV refuse ce flux (HTTP {code}) : identifiants refusés, abonnement expiré, ou trop de connexions."
+            : null;
     }
 
     static readonly HttpClient Http = new(new SocketsHttpHandler

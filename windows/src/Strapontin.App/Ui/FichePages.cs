@@ -101,7 +101,7 @@ static partial class Pages
             var detail = string.Join(" · ", new[] { f.Quality, Format.Size(f.Size), f.Duration > 0 ? Format.Clock(f.Duration) : null }.OfType<string>());
             var row = K.Columns("Auto,*",
                 Icons.Make(Icons.Play, 18, Theme.White(0.9)).Align(HorizontalAlignment.Center, VerticalAlignment.Center).Size(30, 30),
-                K.V(3, K.Text(f.FileName, 13, FontWeights.Medium, lines: 1), K.Text(detail, 11, null, Theme.Secondary)).Pad(14, 0, 0, 0));
+                K.V(3, K.Text(f.FileName, 13, FontWeights.Medium, lines: 2), K.Text(detail, 11, null, Theme.Secondary)).Pad(14, 0, 0, 0));
             var box = K.Box(row, Theme.White(0.05), 10, new Thickness(12));
             var b = KCards.Card(box, () => Playback.Play(item, f, f.InProgress));
             b.MaxWidth = 720;

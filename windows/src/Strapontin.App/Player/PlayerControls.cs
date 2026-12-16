@@ -423,8 +423,8 @@ sealed class PlayerControls : UserControl
         if (m.Live is not { Failed: true } live) return null;
         var box = K.V(14,
             Icons.Make(Icons.Antenna, 40).Align(HorizontalAlignment.Center, VerticalAlignment.Top),
-            K.Text($"{live.Name} ne répond pas", 20, FontWeights.Bold).Align(HorizontalAlignment.Center, VerticalAlignment.Top),
-            K.Text("Plusieurs reconnexions ont échoué. La chaîne est peut-être coupée chez le fournisseur.", 13, color: Theme.White(0.7), wrap: true)
+            K.Text(live.FailureReason == null ? $"{live.Name} ne répond pas" : $"{live.Name} : lecture refusée", 20, FontWeights.Bold).Align(HorizontalAlignment.Center, VerticalAlignment.Top),
+            K.Text(live.FailureReason ?? "Plusieurs reconnexions ont échoué. La chaîne est peut-être coupée chez le fournisseur.", 13, color: Theme.White(0.7), wrap: true)
                 .Size(w: 360),
             K.H(12, NoFocus(K.GlassCapsule(K.Text("Réessayer"), s.RetryLive)), NoFocus(K.GlassCapsule(K.Text("Chaîne suivante"), () => s.Zap(1))))
                 .Align(HorizontalAlignment.Center, VerticalAlignment.Top));

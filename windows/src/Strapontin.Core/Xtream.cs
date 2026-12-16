@@ -39,6 +39,19 @@ public sealed record XtreamAccount(string Base, string Username, string Password
         return Base + "/player_api.php?" + string.Join("&", items.Select(i => $"{Uri.EscapeDataString(i.Item1)}={Uri.EscapeDataString(i.Item2)}"));
     }
 
+    /// Le compte d'une adresse de flux Xtream (`/live/<id>/<mdp>/123.ts`, `/movie/…`, `/series/…`).
+    public static XtreamAccount? FromStreamUrl(string streamUrl)
+    {
+        if (!Uri.TryCreate(streamUrl, UriKind.Absolute, out var u) || u.Host.Length == 0) return null;
+        var parts = u.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(Uri.UnescapeDataString).ToArray();
+        if (parts.Length < 4 || parts[^4] is not ("live" or "movie" or "series")) return null;
+        var port = u.IsDefaultPort ? "" : $":{u.Port}";
+        return new XtreamAccount($"{u.Scheme}://{u.Host}{port}", parts[^3], parts[^2]);
+    }
+
+    /// L'adresse qui donne l'état du compte (`player_api.php` sans action).
+    public string StatusUrl => $"{Base}/player_api.php?username={Uri.EscapeDataString(Username)}&password={Uri.EscapeDataString(Password)}";
+
     public string LiveUrl(int id, string ext = "ts") => $"{Base}/live/{Username}/{Password}/{id}.{ext}";
     public string MovieUrl(int id, string ext) => $"{Base}/movie/{Username}/{Password}/{id}.{ext}";
     public string EpisodeUrl(string id, string ext) => $"{Base}/series/{Username}/{Password}/{id}.{ext}";
@@ -50,9 +63,43 @@ public sealed record VODItem(string Id, IPTVKind Kind, string Name, string? Post
 
 public sealed record VODEpisode(string Id, int Season, int Episode, string Title, string? Plot, string? Still, string? Duration, string Url);
 
+/// L'état d'un abonnement Xtream (`user_info` de `player_api.php`) : expiré, suspendu, connexions…
+public sealed record XtreamAccountStatus(bool Authenticated, string Status, DateTimeOffset? Expires, int? ActiveConnections, int? MaxConnections)
+{
+    public static XtreamAccountStatus? Parse(string data)
+    {
+        if (Json.ParseNode(data) is not JsonObject j || j["user_info"] is not JsonObject info) return null;
+        var exp = XtreamParser.Dbl(info["exp_date"]);
+        return new XtreamAccountStatus(XtreamParser.Int(info["auth"]) == 1, info["status"].AsText() ?? "",
+                                       exp is > 0 ? DateTimeOffset.FromUnixTimeSeconds((long)exp.Value) : null,
+                                       XtreamParser.Int(info["active_cons"]), XtreamParser.Int(info["max_connections"]));
+    }
+
+    /// Ce qui empêche de regarder, en clair ; null si le compte est utilisable.
+    /// `countConnections` : seulement quand un flux vient d'être refusé (sinon ce lecteur peut être la connexion comptée).
+    public string? Problem(DateTimeOffset? now = null, TimeZoneInfo? zone = null, bool countConnections = true)
+    {
+        if (!Authenticated) return "Identifiants IPTV refusés par le serveur : vérifie l'adresse de la playlist.";
+        string Day(DateTimeOffset d) => TimeZoneInfo.ConvertTime(d, zone ?? TimeZoneInfo.Local).ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture);
+        switch (Status.ToLowerInvariant())
+        {
+            case "expired":
+                return "Abonnement IPTV expiré" + (Expires is { } e0 ? $" le {Day(e0)}" : "") + " : renouvelle-le chez ton fournisseur.";
+            case "banned": return "Compte IPTV suspendu par le fournisseur (statut « Banned »).";
+            case "disabled": return "Compte IPTV désactivé par le fournisseur (statut « Disabled »).";
+            case "active" or "":
+                if (Expires is { } e && e < (now ?? DateTimeOffset.Now)) return $"Abonnement IPTV expiré le {Day(e)} : renouvelle-le chez ton fournisseur.";
+                if (countConnections && ActiveConnections is { } a && MaxConnections is { } m && m > 0 && a >= m)
+                    return $"Nombre maximal de connexions atteint ({a}/{m}) : un autre appareil regarde déjà avec ce compte.";
+                return null;
+            default: return $"Compte IPTV refusé par le serveur (statut « {Status} »).";
+        }
+    }
+}
+
 public static class XtreamParser
 {
-    static int? Int(JsonNode? v) => v switch
+    internal static int? Int(JsonNode? v) => v switch
     {
         JsonValue j when j.TryGetValue<int>(out var i) => i,
         JsonValue j when j.TryGetValue<long>(out var l) => (int)l,
@@ -61,7 +108,7 @@ public static class XtreamParser
         _ => null,
     };
 
-    static double? Dbl(JsonNode? v) => v switch
+    internal static double? Dbl(JsonNode? v) => v switch
     {
         JsonValue j when j.TryGetValue<double>(out var d) => d,
         JsonValue j when j.TryGetValue<string>(out var s) && double.TryParse(s, System.Globalization.NumberStyles.Float,

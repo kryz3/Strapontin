@@ -195,7 +195,7 @@ static partial class KCards
         var phase = t.Phase();
         var name = K.H(6);
         if (e.Kind == MediaKind.Tv && EpisodeTransfer.Make(t, d.Book[t.Hash]) is { } x) name.Children.Add(SpecBadge(TransferBadge(x)));
-        name.Children.Add(K.Text(t.Name, 12, null, Theme.Secondary, lines: 1));
+        name.Children.Add(K.Text(t.Name, 12, null, Theme.Secondary, lines: 2));
         var bar = new ProgressBar { Value = t.Progress * 100, Maximum = 100, Foreground = new SolidColorBrush(phase.Tint()), MinHeight = 4 };
         var info = K.Text(Line(t, phase), 11, null, phase == DownloadPhase.Error ? new SolidColorBrush(DownloadPhase.Error.Tint()) : Theme.Secondary);
         var buttons = K.H(10);

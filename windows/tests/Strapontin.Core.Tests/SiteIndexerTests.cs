@@ -256,8 +256,11 @@ public class SiteIndexerTests
     [Fact]
     public async Task AntiBotPageIsReported()
     {
-        var e = await Assert.ThrowsAsync<SiteIndexerException>(() => Indexer("https://protege.test").Search("x"));
-        Assert.Equal(SiteIndexerException.Reason.Challenge, e.Why);
+        // l'adresse forcée est protégée : on retombe sur celle de la définition, qui se lit
+        var s = Indexer("https://protege.test");
+        Assert.NotEmpty(await s.Search("x"));
+        Assert.Equal("site.test", s.ActiveAddress);
+        // protégée sans autre adresse : voir SiteSourcesTests.CloudflareIsPermanentAndSaidPlainly
     }
 
     [Fact]

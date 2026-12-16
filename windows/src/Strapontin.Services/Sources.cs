@@ -24,11 +24,8 @@ public static partial class Sources
     /// Les sources connues tout de suite (sans réseau) : fichiers, versions en streaming déjà chargées.
     public static List<SourceOption> Now(TitleKey k, IReadOnlyList<string> titles, int? year)
     {
-        var outp = Watch.Files(k).Select(f =>
-        {
-            var d = Detail(f.FileName);
-            return new SourceOption(true, f.Path, "Fichier téléchargé" + (d.Length == 0 ? "" : $" · {d}"));
-        }).ToList();
+        // le vrai nom du fichier, tel quel : on sait ce qu'on lit (pas un « Full HD » deviné)
+        var outp = Watch.Files(k).Select(f => new SourceOption(true, f.Path, "Fichier téléchargé · " + f.FileName)).ToList();
         switch (k.Kind)
         {
             case MediaKind.Movie:

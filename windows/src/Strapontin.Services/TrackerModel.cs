@@ -145,24 +145,148 @@ public sealed class TrackerModel : Observable
             if (catalog.Count == 0) CatalogError = "Liste indisponible : " + e.Message;
         }
         CatalogProgress = null;
+        ScreenCatalog();
     }
 
-    /// Branche un site de la liste : nouvelle source, définition chargée, puis essai. Renvoie le résultat de l'essai.
+    /// Sites de la liste que le moteur ne sait pas lire (Cloudflare, méthode non gérée…) : marqués dans la liste,
+    /// non ajoutables pendant un mois (un site peut retirer sa protection).
+    public sealed record Unsupported(string Reason, DateTime Date, double? Days = null)
+    {
+        /// Durée de la mise à l'écart, en jours (défaut 30 ; moins pour un site qui ne répond pas ou a changé de page).
+        public bool Expired => (DateTime.Now - Date).TotalDays > (Days ?? 30);
+    }
+
+    Dictionary<string, Unsupported> unsupportedSites =
+        (Defaults.Get<Dictionary<string, Unsupported>>("siteUnsupported") ?? []).Where(kv => !kv.Value.Expired).ToDictionary();
+    /// Sites de la liste vérifiés par une vraie recherche (date) : seuls ceux-là sont proposés à l'ajout.
+    Dictionary<string, DateTime> verifiedSites =
+        (Defaults.Get<Dictionary<string, DateTime>>("siteVerified") ?? []).Where(kv => (DateTime.Now - kv.Value).TotalDays < 7).ToDictionary();
+
+    public string? UnsupportedReason(string definitionId) => unsupportedSites.TryGetValue(definitionId, out var u) ? u.Reason : null;
+    public bool IsVerified(string definitionId) => verifiedSites.ContainsKey(definitionId);
+
+    void MarkUnsupported(string id, Unsupported u)
+    {
+        unsupportedSites[id] = u;
+        Defaults.Set("siteUnsupported", unsupportedSites);
+        Raise(nameof(Catalog));
+    }
+
+    void MarkVerified(string id)
+    {
+        verifiedSites[id] = DateTime.Now;
+        Defaults.Set("siteVerified", verifiedSites);
+        Raise(nameof(Catalog));
+    }
+
+    (int Done, int Total)? screening;
+    /// Vérification des sites de la liste en cours : faits / total.
+    public (int Done, int Total)? Screening { get => screening; private set => Set(ref screening, value); }
+    bool screeningRuns;
+
+    /// Ce qu'un site de la liste a donné à la vérification.
+    public abstract record Screen
+    {
+        public sealed record Works : Screen;
+        public sealed record NotUsable(string Reason, double Days) : Screen;
+        public sealed record Unknown : Screen;
+    }
+
+    /// Vérifie en fond chaque site public de la liste (définition, puis une vraie recherche), une fois par semaine :
+    /// la liste ne propose que ceux qui marchent ; les autres sont mis à l'écart avec leur raison.
+    public void ScreenCatalog()
+    {
+        if (screeningRuns) return;
+        var todo = catalog.Where(e => e.IsPublic && !verifiedSites.ContainsKey(e.Id) && !unsupportedSites.ContainsKey(e.Id)).ToList();
+        if (todo.Count == 0) return;
+        screeningRuns = true;
+        Screening = (0, todo.Count);
+        _ = Task.Run(async () =>
+        {
+            using var gate = new SemaphoreSlim(6);
+            var tasks = todo.Select(async e =>
+            {
+                await gate.WaitAsync();
+                Screen r;
+                try { r = await ScreenSite(e.Id); } finally { gate.Release(); }
+                UiThread.Post(() =>
+                {
+                    switch (r)
+                    {
+                        case Screen.Works: MarkVerified(e.Id); break;
+                        case Screen.NotUsable n: MarkUnsupported(e.Id, new Unsupported(n.Reason, DateTime.Now, n.Days)); break;
+                    }
+                    if (Screening is { } s) Screening = (s.Done + 1, s.Total);
+                });
+            });
+            await Task.WhenAll(tasks);
+            UiThread.Post(() => { Screening = null; screeningRuns = false; });
+        });
+    }
+
+    /// Un site : sa définition se lit-elle, et une recherche (« Dune », sinon les derniers ajouts) donne-t-elle des résultats ?
+    public static async Task<Screen> ScreenSite(string id)
+    {
+        SiteDefinition def;
+        try { def = (await SiteDefinition.Fetch(id)).Definition; }
+        catch (SiteDefinition.DefinitionUnreadable e) { return new Screen.NotUsable(e.Message, 30); }
+        catch (Exception) { return new Screen.Unknown(); }   // GitHub injoignable : on réessaiera
+        if (def.UnsupportedReason is { } why) return new Screen.NotUsable($"Ce site {why}.", 30);
+        var s = new SiteIndexer(def, "");
+        try
+        {
+            var search = Task.Run(async () =>
+            {
+                var n = (await s.Search(TrialTitle)).Count;
+                return n > 0 ? n : (await s.Search("")).Count;
+            });
+            if (await Task.WhenAny(search, Task.Delay(TimeSpan.FromSeconds(40))) != search)
+                return new Screen.NotUsable($"{id} ne répond pas : pas de réponse à temps.", 3);
+            return await search > 0 ? new Screen.Works() : new Screen.NotUsable("Aucun résultat lisible sur ce site.", 7);
+        }
+        // définitif (Cloudflare…) : un mois ; ne répond pas ou page changée : on revérifie dans quelques jours
+        catch (SiteIndexerException e) { return new Screen.NotUsable(e.Message, e.IsPermanent ? 30 : 3); }
+        catch (Exception e) { return new Screen.NotUsable(e.Message, 3); }
+    }
+
+    /// Branche un site de la liste : définition chargée, puis une vraie recherche. Un site que Strapontin ne pourra
+    /// jamais lire (Cloudflare, méthode non gérée, définition illisible) n'est pas ajouté ; une panne passagère, si.
+    /// Renvoie ce qu'il faut dire sur la ligne du site.
     public async Task<string> AddSite(SiteCatalog.Entry e)
     {
         var ix = new IndexerConfig { Kind = IndexerKind.Site, Name = e.Name, Enabled = true };
         indexers.Add(ix);
         SaveIndexers();
         Raise(nameof(Indexers));
-        try { await LoadDefinition(ix.Id, e.Id); }
+        SiteDefinition def;
+        try { def = await LoadDefinition(ix.Id, e.Id); }
         catch (Exception ex)
         {
             await UiThread.Switch();
             RemoveIndexer(ix.Id);
             Raise(nameof(Indexers));
-            return ex.Message;
+            if (ex is SiteDefinition.DefinitionUnreadable) MarkUnsupported(e.Id, new Unsupported(ex.Message, DateTime.Now));
+            return "Non ajouté : " + ex.Message;
         }
-        return await Test(indexers.FirstOrDefault(x => x.Id == ix.Id) ?? ix);
+        await UiThread.Switch();
+        if (def.UnsupportedReason is { } why)
+        {
+            RemoveIndexer(ix.Id);
+            Raise(nameof(Indexers));
+            MarkUnsupported(e.Id, new Unsupported($"Ce site {why}.", DateTime.Now));
+            return $"Non ajouté : ce site {why}.";
+        }
+        var t = await Trial(indexers.FirstOrDefault(x => x.Id == ix.Id) ?? ix);
+        await UiThread.Switch();
+        if (t.Ok) { MarkVerified(e.Id); return t.Message; }
+        if (t.Permanent)
+        {
+            RemoveIndexer(ix.Id);
+            Raise(nameof(Indexers));
+            MarkUnsupported(e.Id, new Unsupported(t.Message, DateTime.Now));
+            return "Non ajouté : " + t.Message;
+        }
+        return "Ajouté, mais l'essai a échoué (panne passagère ?) : " + t.Message;
     }
 
     public bool HasSite(string definitionId) => indexers.Any(x => x.DefinitionId == definitionId);
@@ -275,17 +399,49 @@ public sealed class TrackerModel : Observable
         _ => MakeClient(ix),
     };
 
-    /// « Tester » : une recherche des nouveautés (site) ou les capacités de l'API (Torznab).
-    public async Task<string> Test(IndexerConfig ix)
+    /// Dernier essai de chaque source (bouton « Tester », ajout depuis la liste), affiché sur sa ligne.
+    readonly Dictionary<string, string> lastTests = [];
+    public string? LastTest(string id) => lastTests.GetValueOrDefault(id);
+
+    public sealed record TrialResult(string Message, bool Ok, bool Permanent);
+
+    public const string TrialTitle = "Dune";
+    public const string NoDefinition = "Aucune définition chargée : cette source est ignorée. Indique le nom de la définition Prowlarr et clique « Charger », ou retire la source.";
+
+    /// « Tester » : une vraie recherche d'un titre connu (site) ou les capacités de l'API (Torznab).
+    public async Task<string> Test(IndexerConfig ix) => (await Trial(ix)).Message;
+
+    public async Task<TrialResult> Trial(IndexerConfig ix)
+    {
+        TrialResult t;
+        try { t = await RunTrial(ix); }
+        catch (SiteIndexerException e) { t = new(e.Message, false, e.IsPermanent); }
+        catch (Exception e) { t = new(e.Message, false, false); }
+        await UiThread.Switch();
+        lastTests[ix.Id] = t.Message;
+        Raise(nameof(Indexers));
+        return t;
+    }
+
+    async Task<TrialResult> RunTrial(IndexerConfig ix)
     {
         if (ix.Kind == IndexerKind.Torznab)
         {
             var caps = await MakeClient(ix).Caps();
-            return $"✓ Connecté ({caps.Categories.Count} catégories)";
+            return new($"✓ Connecté ({caps.Categories.Count} catégories)", true, false);
         }
-        if (MakeSource(ix) is not { } src) return "Charge d'abord la définition du site.";
-        var items = await src.Search("", null, 100);
-        return items.Count == 0 ? "Connecté, mais aucun résultat lu : la page a peut-être changé." : $"✓ {items.Count} résultats lus";
+        if (SiteDefinitionOf(ix) is not { } def) return new(NoDefinition, false, false);
+        if (def.UnsupportedReason is { } why) return new($"Ce site {why} : Strapontin ne peut pas l'utiliser.", false, true);
+        var s = new SiteIndexer(def, ix.Endpoint);
+        var items = await s.Search(TrialTitle);
+        var via = "";
+        var configured = (ix.Endpoint.Trim().Length == 0 ? def.Links.FirstOrDefault() : ix.Endpoint) is { } c
+            && Uri.TryCreate(c.Contains("://") ? c : "https://" + c, UriKind.Absolute, out var cu) ? cu.Host : null;
+        if (configured != null && s.ActiveAddress != configured) via = $" — via {s.ActiveAddress} : {configured} ne répond plus";
+        if (items.Count > 0) return new($"✓ Recherche « {TrialTitle} » : {items.Count} résultats{via}", true, false);
+        // rien pour ce titre (site d'animés…) : la page des derniers ajouts dit si le site se lit
+        var latest = await s.Search("");
+        return new($"✓ Site lu ({latest.Count} derniers ajouts), rien pour « {TrialTitle} »{via}", true, false);
     }
 
     IndexerPool Tracker()
@@ -304,7 +460,11 @@ public sealed class TrackerModel : Observable
     async Task NoteFailures(IndexerPool p)
     {
         await UiThread.Switch();
-        SourceWarnings = p.Failures.Count == 0 ? null : string.Join("\n", p.Failures.Select(f => $"{f.Name} : {f.Message}"));
+        // les sources actives qu'on n'a pas pu interroger le disent aussi, au lieu d'être ignorées en silence
+        var idle = indexers.Where(x => x.Enabled && x.Kind == IndexerKind.Site && SiteDefinitionOf(x) == null)
+            .Select(x => (x.Name, Message: "aucune définition chargée, source ignorée (Réglages › Recherche)"));
+        var all = p.Failures.Select(f => (f.Name, f.Message)).Concat(idle).ToList();
+        SourceWarnings = all.Count == 0 ? null : string.Join("\n", all.Select(f => $"{f.Name} : {f.Message}"));
     }
 
     // MARK: recherche manuelle

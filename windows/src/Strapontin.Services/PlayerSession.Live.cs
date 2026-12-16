@@ -12,6 +12,10 @@ public sealed partial class PlayerSession
     LiveWatchdog watchdog = new();
     bool liveEnded;
     bool liveFailedFlag;
+    /// Pourquoi le direct est arrêté, quand le serveur le dit (abonnement expiré…) : pas de réparation en boucle.
+    string? liveFailureReason;
+    /// Une vérification « pourquoi le flux échoue » est en cours (une seule par panne).
+    bool liveDiagnosing;
     /// Le direct est arrivé au bout de ce qu'il avait (le lecteur s'est mis en pause tout seul) : à réparer.
     bool liveAtEnd;
     string liveUrl = "";
@@ -68,6 +72,8 @@ public sealed partial class PlayerSession
             watchdog.Opened(Now);
             liveEnded = false;
             liveFailedFlag = false;
+            liveFailureReason = null;
+            liveDiagnosing = false;
             liveAtEnd = false;
             IPTVStore.Shared.Played(live.Entry);
             UpdateLiveDisplay();
@@ -90,6 +96,7 @@ public sealed partial class PlayerSession
         {
             Reconnecting = watchdog.IsRecovering,
             Failed = Model.Live?.Failed ?? false,
+            FailureReason = liveFailureReason,
             Qualities = live.Variants.Count > 1 ? live.Variants : [],
             CurrentQuality = live.VariantId,
             Notice = liveNotice,
@@ -114,6 +121,7 @@ public sealed partial class PlayerSession
                                              Ended: liveEnded || liveAtEnd, Failed: liveFailedFlag);
         liveEnded = false;
         liveFailedFlag = false;
+        if (o.Failed) DiagnoseLiveFailure();
         var wasRecovering = watchdog.IsRecovering;
         // copie d'essai « avant » : mesure sans la surveillance (mpv seul)
         var off = Essai.Enabled && Environment.GetEnvironmentVariable("STRAPONTIN_ESSAI_SANS_SURVEILLANCE") != null;
@@ -124,6 +132,27 @@ public sealed partial class PlayerSession
             LogIncident(text);
             Essai.Say("direct " + text);
         }
+        UpdateLiveDisplay();
+    }
+
+    /// Le flux a échoué : on demande au serveur pourquoi (une fois par panne). Abonnement expiré, compte suspendu,
+    /// accès refusé : inutile de réessayer en boucle, on s'arrête et on le dit.
+    async void DiagnoseLiveFailure()
+    {
+        if (liveDiagnosing || index >= queue.Count || queue[index].Live is not { } live) return;
+        liveDiagnosing = true;
+        var url = liveUrl;
+        var channel = live.Entry.Id;
+        var why = await IPTVStore.DiagnoseStream(url, live.UserAgent, live.Referer);
+        await UiThread.Switch();
+        liveDiagnosing = false;
+        // entre-temps : autre chaîne, ou le flux est reparti
+        if (why == null || closing || index >= queue.Count || queue[index].Live?.Entry.Id != channel
+            || !(watchdog.IsRecovering || (Model.Live?.Failed ?? false))) return;
+        liveDiagnosing = true;   // plus de vérification tant qu'on n'a pas réessayé
+        liveFailureReason = why;
+        LogIncident("arrêt : refus du serveur");
+        SetFailed(true);
         UpdateLiveDisplay();
     }
 
@@ -208,6 +237,8 @@ public sealed partial class PlayerSession
 
     public void RetryLive()
     {
+        liveFailureReason = null;
+        liveDiagnosing = false;
         watchdog.Reset();
         SetFailed(false);
         Player.Set("hls-bitrate", "max");

@@ -95,7 +95,8 @@ public sealed class SiteDefinition
         SearchPaths.AddRange(paths.Select(x => Str(x.GetValueOrDefault("path"))).OfType<string>());
         if (SearchPaths.Count == 0) SearchPaths.Add(SearchPath);
         RequestDelay = double.TryParse(Str(root.GetValueOrDefault("requestDelay")), NumberStyles.Float, CultureInfo.InvariantCulture, out var delay) ? delay : 0;
-        SearchMethod = (paths.Count > 0 ? Str(paths[0].GetValueOrDefault("method")) : null)?.ToLowerInvariant() ?? "get";
+        // peut être un modèle (« {{ if .Keywords }}post{{ else }}get{{ end }} ») : rendu au moment de chercher
+        SearchMethod = (paths.Count > 0 ? Str(paths[0].GetValueOrDefault("method")) : null) ?? Str(search.GetValueOrDefault("method")) ?? "get";
         var inputs = (paths.Count > 0 ? Map(paths[0].GetValueOrDefault("inputs")) : null) ?? Map(search.GetValueOrDefault("inputs")) ?? [];
         SearchInputs.AddRange(inputs.Select(kv => (kv.Key, Str(kv.Value))).Where(kv => kv.Item2 != null)
             .Select(kv => (kv.Key, kv.Item2!)).OrderBy(kv => kv.Key, StringComparer.Ordinal));
@@ -139,22 +140,55 @@ public sealed class SiteDefinition
         var urls = SourceUrls(idOrUrl);
         if (urls.Count == 0) throw ParseException.Missing("nom de la définition");
         using var http = new HttpClient(handler ?? new HttpClientHandler(), disposeHandler: handler == null) { Timeout = TimeSpan.FromSeconds(20) };
-        Exception last = new ParseException($"Définition « {idOrUrl} » introuvable chez Prowlarr : vérifie son nom (en minuscules, avec des tirets).");
+        Exception last = new DefinitionNotFound(idOrUrl);
         foreach (var url in urls)
         {
-            try
+            HttpResponseMessage resp;
+            try { resp = await http.GetAsync(url); }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
             {
-                using var resp = await http.GetAsync(url);
-                if ((int)resp.StatusCode >= 400) continue;
-                var yaml = await resp.Content.ReadAsStringAsync();
-                return (yaml, new SiteDefinition(yaml));
+                throw new DefinitionUnavailable(NetworkReason.Describe(e));
             }
-            catch (ParseException e) { last = e; }
-            catch (HttpRequestException) { }
-            catch (TaskCanceledException) { }
+            string yaml;
+            using (resp)
+            {
+                var code = (int)resp.StatusCode;
+                if (code >= 400)
+                {
+                    last = code == 404 ? new DefinitionNotFound(idOrUrl)
+                        : new DefinitionUnavailable($"le serveur des définitions répond {code} ({NetworkReason.Http(code)})");
+                    continue;
+                }
+                yaml = await resp.Content.ReadAsStringAsync();
+            }
+            try { return (yaml, new SiteDefinition(yaml)); }
+            catch (ParseException e) { throw new DefinitionUnreadable(idOrUrl, e.Message); }
         }
         throw last;
     }
+
+    /// Pourquoi le moteur ne pourra pas lire ce site, s'il y a une raison connue d'avance.
+    public string? UnsupportedReason
+    {
+        get
+        {
+            if (RequiresLogin) return "demande un compte";
+            var m = SiteTemplate.Render(SearchMethod, new Dictionary<string, string> { ["Keywords"] = "x", ["Query.Keywords"] = "x" }).Trim().ToLowerInvariant();
+            if (!(m.Length == 0 || m == "get" || m == "post")) return $"recherche par « {m.ToUpperInvariant()} », non gérée";
+            return null;
+        }
+    }
+
+    public sealed class DefinitionNotFound(string name)
+        : Exception($"Définition « {name} » introuvable chez Prowlarr : vérifie son nom (en minuscules, avec des tirets).");
+
+    /// La définition n'a pas pu être téléchargée (réseau).
+    public sealed class DefinitionUnavailable(string reason)
+        : Exception($"Impossible de télécharger la définition chez Prowlarr : {reason}.");
+
+    /// Téléchargée, mais pas lisible par Strapontin.
+    public sealed class DefinitionUnreadable(string name, string reason)
+        : Exception($"La définition « {name} » est téléchargée mais Strapontin ne sait pas la lire : {reason}");
 }
 
 /// Catégories Newznab standard, par nom (« Movies », « TV/Anime »…).

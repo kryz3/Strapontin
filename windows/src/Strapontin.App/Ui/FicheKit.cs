@@ -314,13 +314,17 @@ static class FicheUi
     static Button ReleaseButton(RankedRelease release, bool recommended, bool sent, Action download, string? blocked)
     {
         var icon = Icons.Make(sent ? Icons.Check : Icons.Download, 18, sent ? Green : Theme.White(release.Score == null ? 0.4 : 0.9));
-        var title = K.H(8, recommended ? KCards.Badge("RECOMMANDÉE", Theme.AccentBrush) : null, K.Text(Plain(release), 14, FontWeights.SemiBold));
+        // le vrai nom de la version, tel que la source le donne (on sait ce qu'on prend), puis en mots simples
+        // la langue, si ça viendra vite, et la source
+        var title = K.H(8, recommended ? KCards.Badge("RECOMMANDÉE", Theme.AccentBrush).Also(x => x.VerticalAlignment = VerticalAlignment.Top) : null,
+                        K.Text(release.Item.ReleaseName, 13, FontWeights.SemiBold, null, lines: 2));
         var n = release.Item.Seeders ?? 0;
         var seed = new Ellipse { Width = 7, Height = 7, HorizontalAlignment = HorizontalAlignment.Right,
             Fill = n == 0 ? new SolidColorBrush(DownloadPhase.Error.Tint()) : n < 5 ? Orange : Green };
         var row = K.Columns("Auto,*,Auto",
             new Border { Width = 30, Child = icon },
-            K.V(4, title, K.Text(string.Join(" · ", new[] { Availability(n), SourceName(release) }.OfType<string>()), 12, null, Theme.Secondary)).Pad(14, 0, 20, 0),
+            K.V(4, title, K.Text(string.Join(" · ", new[] { Plain(release, withQuality: false), Availability(n), SourceName(release) }.OfType<string>()),
+                             12, null, Theme.Secondary, lines: 2)).Pad(14, 0, 20, 0),
             K.V(3, K.Text(Format.Size(release.Item.Size), 13, FontWeights.SemiBold).Align(HorizontalAlignment.Right, VerticalAlignment.Top), seed));
         var box = K.Box(row, Theme.White(0.03), 10, new Thickness(14, 10, 14, 10));
         var b = KCards.Card(box, download);
@@ -346,11 +350,11 @@ static class FicheUi
         return b;
     }
 
-    /// « Full HD · Français · HDR · Saison complète ».
-    public static string Plain(RankedRelease r)
+    /// « Full HD · Français · HDR · Saison complète » (sans la qualité : déjà dans le nom de la version).
+    public static string? Plain(RankedRelease r, bool withQuality = true)
     {
         var p = new List<string>();
-        switch (r.Info.Resolution)
+        if (withQuality) switch (r.Info.Resolution)
         {
             case 2160: p.Add("4K"); break;
             case 1080: p.Add("Full HD"); break;
@@ -375,7 +379,7 @@ static class FicheUi
         if (q.Contains("atmos")) p.Add("Atmos");
         if (r.Info.IsSeasonPack) p.Add("Saison complète");
         else if (r.Info.Episodes is { } e) p.Add(e.Hi > e.Lo ? $"Épisodes {e.Lo} à {e.Hi}" : $"Épisode {e.Lo}");
-        return p.Count == 0 ? "Version" : string.Join(" · ", p);
+        return p.Count == 0 ? null : string.Join(" · ", p);
     }
 
     /// Si le téléchargement ira vite, d'après le nombre de personnes qui partagent la version.
