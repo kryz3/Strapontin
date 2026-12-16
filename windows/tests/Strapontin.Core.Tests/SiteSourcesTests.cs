@@ -71,7 +71,8 @@ public class SiteSourcesTests
                 details:
                   text: /
             """;
-        return SiteIndexerTests.Yaml.Replace("links:\n  - https://site.test/", "links:\n" + l);
+        // le fichier source peut être en fins de ligne Windows (\r\n) : on les ramène à \n avant de remplacer
+        return SiteIndexerTests.Yaml.Replace("\r\n", "\n").Replace("links:\n  - https://site.test/", "links:\n" + l);
     }
 
     SiteIndexer Indexer(string[] links, string address = "", string? method = null, bool json = false) =>
