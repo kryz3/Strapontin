@@ -147,6 +147,52 @@ final class SiteSourcesTests: XCTestCase {
 
 /// Miroirs inventés : mort (DNS), vieux (404), cf (Cloudflare), ok (résultats), rien (aucun résultat pour la recherche),
 /// change (page sans le tableau attendu), api (JSON, POST).
+/// Un passe-Cloudflare factice : renvoie la page de résultats, ou demande la case « Je suis humain ».
+struct StubSolver: ChallengeSolver {
+    var human = false
+    func fetch(_ url: URL, form: Data?) async throws -> (data: Data, status: Int) {
+        if human { throw NeedsHuman(host: url.host ?? "") }
+        return (Data(SiteIndexerTests.results.utf8), 200)
+    }
+}
+
+final class CloudflarePassTests: XCTestCase {
+    override func tearDown() { SiteAccess.solver = nil }
+
+    func indexer(_ link: String) throws -> SiteIndexer {
+        SiteIndexer(definition: try SiteDefinition(yaml: SiteSourcesTests.yaml(links: [link])), address: "",
+                    protocolClasses: [StubMirrors.self])
+    }
+
+    func testAPIThatBlocksAFakeSafariIsReadWithAPlainClient() async throws {
+        let items = try await indexer("https://fauxsafari.test/").search("dune", categories: [], limit: 100, offset: 0)
+        XCTAssertFalse(items.isEmpty)
+        // retenu : la recherche suivante part d'emblée avec l'identité neutre
+        StubMirrors.requests = []
+        _ = try await indexer("https://fauxsafari.test/").search("dune", categories: [], limit: 100, offset: 0)
+        XCTAssertEqual(StubMirrors.requests.first?.value(forHTTPHeaderField: "User-Agent"), SiteAccess.plainAgent)
+    }
+
+    func testCloudflareSiteIsReadThroughTheBuiltInBrowser() async throws {
+        SiteAccess.solver = StubSolver()
+        let items = try await indexer("https://cf.test/").search("dune", categories: [], limit: 100, offset: 0)
+        XCTAssertFalse(items.isEmpty)
+        XCTAssertTrue(SiteAccess.solved.contains("cf.test"))
+    }
+
+    func testCheckboxIsAskedNotHidden() async throws {
+        SiteAccess.solver = StubSolver(human: true)
+        do {
+            _ = try await indexer("https://cfcase.cf.test/").search("dune", categories: [], limit: 100, offset: 0)
+            XCTFail("aurait dû demander la case")
+        } catch let e as SiteIndexerError {
+            XCTAssertEqual(e, .needsHuman("cfcase.cf.test"))
+            XCTAssertFalse(e.isPermanent)
+            XCTAssertTrue(e.localizedDescription.contains("ouvre la vérification"), e.localizedDescription)
+        }
+    }
+}
+
 final class StubMirrors: URLProtocol {
     nonisolated(unsafe) static var requests: [URLRequest] = []
     nonisolated(unsafe) static var bodies: [String] = []
@@ -173,7 +219,12 @@ final class StubMirrors: URLProtocol {
         let body: String
         switch host {
         case "vieux.test": code = 404; body = "<html><title>404 Not Found</title></html>"
-        case "cf.test": code = 403; body = "<html><head><title>Just a moment...</title></head><body>cf-chl-x</body></html>"
+        case "cf.test", "cfcase.cf.test": code = 403; body = "<html><head><title>Just a moment...</title></head><body>cf-chl-x</body></html>"
+        // bloque un « faux Safari », laisse passer un client déclaré (comme bien des API derrière Cloudflare)
+        case "fauxsafari.test":
+            if (request.value(forHTTPHeaderField: "User-Agent") ?? "").contains("Safari") {
+                code = 403; body = "<html><head><title>Just a moment...</title></head><body>cf-chl-x</body></html>"
+            } else { body = SiteIndexerTests.results }
         case "rien.test":
             body = url.path.hasPrefix("/recherche/") ? "<html><body><p>Aucun résultat</p></body></html>" : SiteIndexerTests.results
         case "change.test": body = "<html><body><div class=\"nouveau-design\">Film</div></body></html>"

@@ -124,6 +124,11 @@ public actor TorznabClient {
         let data: Data, resp: URLResponse
         do {
             (data, resp) = try await session.data(from: comps.url!)
+        } catch where SecureDNS.isLookupFailure(error) {
+            // le DNS du système ne trouve pas l'indexeur : le DNS de secours chiffré essaie
+            do { (data, resp) = try await SecureDNS.send(URLRequest(url: comps.url!)) } catch {
+                throw TorznabError.unreachable(URL(string: endpoint)?.host ?? "", reason: SecureDNS.deadDomain)
+            }
         } catch {
             throw TorznabError.unreachable(URL(string: endpoint)?.host ?? "", reason: NetworkReason.describe(error))
         }

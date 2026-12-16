@@ -31,6 +31,7 @@ final class EssaiHarness: ObservableObject {
 
     /// Fenêtre d'essai invisible et traversée par les clics : l'utilisateur n'est pas gêné et ne peut pas cliquer dedans.
     static func conceal(_ w: NSWindow) {
+        if w.identifier?.rawValue == WebSolver.hiddenWindowId { return }   // déjà hors écran ; transparente, Cloudflare bloque
         if w.alphaValue != 0 { w.alphaValue = 0 }
         if !w.ignoresMouseEvents { w.ignoresMouseEvents = true }
     }
@@ -66,6 +67,27 @@ final class EssaiHarness: ObservableObject {
         case "back": send(.back)
         case "search": send(.search(arg))
         case "snap": snapshot(to: arg)
+        case "snap-window":   // snap-window:<début du titre>|<chemin.png> : une autre fenêtre (réglages, vérification)
+            let p = arg.split(separator: "|", maxSplits: 1).map(String.init)
+            if p.count == 2, let w = NSApp.windows.first(where: { $0.title.hasPrefix(p[0]) && $0.contentView != nil }) {
+                snapshot(w, to: p[1])
+            } else { print("ESSAI fenêtre introuvable", arg, NSApp.windows.map(\.title)); fflush(stdout) }
+        case "reglages":   // reglages:indexer : ouvre les réglages sur cet onglet
+            UserDefaults.standard.set(arg, forKey: SettingsTab.key)
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        case "indexeur":   // indexeur:<texte> : recherche dans l'onglet Indexeur (toutes les sources)
+            TrackerModel.shared.search(arg, kind: nil)
+        case "verification":   // verification:<hôte> : comme le bouton « Ouvrir la vérification »
+            WebSolver.shared.showChallenge(arg)
+        case "sources-etat":   // état de chaque source, pour le journal d'essai
+            Task {
+                let t = TrackerModel.shared
+                await t.recheckSidelined()
+                print("ESSAI sources", t.indexers.map { "\($0.name)=\(t.sidelined[$0.id] != nil ? "pause" : "ok")" }.joined(separator: " "),
+                      "| navigateur:", t.browserHosts.sorted(), "| dns:", t.dnsHosts, "| humain:", WebSolver.shared.waitingHuman.sorted(),
+                      "| alertes:", t.sourceWarnings ?? "-")
+                fflush(stdout)
+            }
         case "dump-search":
             // diagnostic : où est le champ de recherche de la barre d'outils, et est-il visible ?
             for w in NSApp.windows {
@@ -207,6 +229,13 @@ final class EssaiHarness: ObservableObject {
         let top = min(max(0, s.contentView.bounds.origin.y + dy), max(0, d.frame.height - s.contentView.bounds.height))
         s.contentView.scroll(to: NSPoint(x: 0, y: top))
         s.reflectScrolledClipView(s.contentView)
+    }
+
+    private func snapshot(_ win: NSWindow, to path: String) {
+        guard let view = win.contentView?.superview ?? win.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
     /// Image de la fenêtre principale (barre d'outils comprise), en 2x.

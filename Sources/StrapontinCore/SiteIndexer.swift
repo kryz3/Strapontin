@@ -9,6 +9,8 @@ public indirect enum SiteIndexerError: LocalizedError, Equatable {
     case unreachable(String, reason: String)
     case http(Int, host: String)
     case challenge(String)
+    /// Le site demande de cocher « Je suis humain » : il faut ouvrir la vérification et cliquer une fois.
+    case needsHuman(String)
     /// Le site répond, mais sa page ne correspond plus à la définition (aucune ligne de résultats reconnue).
     case layoutChanged(String)
     case noMagnet
@@ -22,7 +24,12 @@ public indirect enum SiteIndexerError: LocalizedError, Equatable {
         case .unreachable(let h, let reason): return "\(h) ne répond pas : \(reason)."
         case .http(let c, let h): return "\(h) répond \(c) (\(NetworkReason.http(c)))."
         case .challenge(let h):
+            if SiteAccess.solver != nil {
+                return "\(h) est protégé par Cloudflare, et même le navigateur intégré n'a pas pu passer la vérification. Réessaie plus tard, ou choisis un autre site."
+            }
             return "\(h) est protégé par Cloudflare (vérification anti-robot) : Strapontin ne peut pas le lire. Désactive cette source ou choisis un autre site."
+        case .needsHuman(let h):
+            return "\(h) demande de cocher « Je suis humain » : ouvre la vérification et coche la case, une fois suffit."
         case .layoutChanged(let h):
             return "\(h) répond, mais sa page ne correspond plus à la définition Prowlarr (aucun résultat reconnu). Mets la définition à jour dans les réglages, ou retire ce site."
         case .noMagnet: return "Lien de téléchargement introuvable sur la page du torrent."
@@ -57,6 +64,7 @@ public indirect enum SiteIndexerError: LocalizedError, Equatable {
         case .unreachable(let h, let r): return "\(h) (\(r))"
         case .http(let c, let h): return "\(h) (\(c))"
         case .challenge(let h): return "\(h) (Cloudflare)"
+        case .needsHuman(let h): return "\(h) (case « Je suis humain » à cocher)"
         case .layoutChanged(let h): return "\(h) (page non reconnue)"
         default: return errorDescription ?? ""
         }
@@ -183,6 +191,7 @@ public actor SiteIndexer: IndexerSource {
             } catch let e as SiteIndexerError {
                 switch e {
                 case .unreachable, .http, .challenge: failures.append((site, e))
+                case .needsHuman: throw e   // une case à cocher : la montrer plutôt que d'essayer ailleurs
                 default: throw e   // la définition elle-même : une autre adresse n'y changera rien
                 }
             }
@@ -281,25 +290,81 @@ public actor SiteIndexer: IndexerSource {
             req.httpBody = form
             req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
         }
-        let data: Data, resp: URLResponse
-        do { (data, resp) = try await session.data(for: req) } catch {
-            throw SiteIndexerError.unreachable(url.host ?? url.absoluteString, reason: NetworkReason.describe(error))
-        }
-        let http = resp as? HTTPURLResponse
-        let code = http?.statusCode ?? 0
-        let body = String(decoding: data, as: UTF8.self)
-        let host = url.host ?? "Le site"
-        if Self.isChallenge(body, headers: http) { throw SiteIndexerError.challenge(host) }
-        guard code < 400 else { throw SiteIndexerError.http(code, host: host) }
-        return body
+        let (data, code) = try await load(req)
+        guard code < 400 else { throw SiteIndexerError.http(code, host: url.host ?? "Le site") }
+        return String(decoding: data, as: UTF8.self)
     }
 
-    static func isChallenge(_ body: String, headers: HTTPURLResponse?) -> Bool {
-        if headers?.value(forHTTPHeaderField: "cf-mitigated") == "challenge" { return true }
-        let head = body.prefix(4000).lowercased()
-        return head.contains("just a moment...") || head.contains("cf-chl-") || head.contains("challenge-platform")
-            || head.contains("ddos-guard")
+    /// Une requête, avec ce qu'il faut pour passer une vérification anti-robot :
+    /// 1. telle quelle (identité de navigateur) ; 2. avec une identité neutre (bien des API bloquent un « faux Safari ») ;
+    /// 3. par un vrai navigateur (FlareSolverr, puis celui de l'app). Ce qui a marché pour un hôte sert ensuite d'emblée.
+    func load(_ req: URLRequest) async throws -> (Data, Int) {
+        let url = req.url!
+        let host = url.host ?? "Le site"
+        if SiteAccess.usesBrowser(host), let solver = SiteAccess.solver { return try await solve(req, with: solver) }
+        var req = req
+        if SiteAccess.usesPlain(host) { req.setValue(SiteAccess.plainAgent, forHTTPHeaderField: "User-Agent") }
+        let (data, http) = try await send(req)
+        guard SiteAccess.isChallenge(String(decoding: data.prefix(4000), as: UTF8.self), headers: http) else {
+            return (data, http?.statusCode ?? 0)
+        }
+        if !SiteAccess.usesPlain(host) {
+            req.setValue(SiteAccess.plainAgent, forHTTPHeaderField: "User-Agent")
+            if let (d2, h2) = try? await send(req),
+               !SiteAccess.isChallenge(String(decoding: d2.prefix(4000), as: UTF8.self), headers: h2) {
+                SiteAccess.remember(plain: host)
+                return (d2, h2?.statusCode ?? 0)
+            }
+        }
+        guard let solver = SiteAccess.solver else { throw SiteIndexerError.challenge(host) }
+        return try await solve(req, with: solver)
     }
+
+    private func send(_ req: URLRequest) async throws -> (Data, HTTPURLResponse?) {
+        try await Self.send(req, session: session)
+    }
+
+    /// Une requête ; si le DNS du système ne trouve pas le site, le DNS de secours chiffré essaie (voir SecureDNS).
+    static func send(_ req: URLRequest, session: URLSession) async throws -> (Data, HTTPURLResponse?) {
+        let host = req.url?.host ?? req.url?.absoluteString ?? ""
+        if SecureDNS.usedHosts[host] != nil, let r = try? await SecureDNS.send(req) { return (r.0, r.1) }
+        do {
+            if SecureDNS.simulatedBlocked.contains(host) { throw URLError(.cannotFindHost) }
+            let (d, r) = try await session.data(for: req)
+            return (d, r as? HTTPURLResponse)
+        } catch {
+            guard SecureDNS.isLookupFailure(error) else {
+                throw SiteIndexerError.unreachable(host, reason: NetworkReason.describe(error))
+            }
+            do {
+                let (d, r) = try await SecureDNS.send(req)
+                return (d, r)
+            } catch {
+                throw SiteIndexerError.unreachable(host, reason: SecureDNS.deadDomain)
+            }
+        }
+    }
+
+    private func solve(_ req: URLRequest, with solver: ChallengeSolver) async throws -> (Data, Int) {
+        let host = req.url?.host ?? "Le site"
+        do {
+            let (d, code) = try await solver.fetch(req.url!, form: req.httpMethod == "POST" ? req.httpBody : nil)
+            if SiteAccess.isChallenge(String(decoding: d.prefix(4000), as: UTF8.self), headers: nil) {
+                throw SiteIndexerError.challenge(host)
+            }
+            SiteAccess.remember(browser: host)
+            SiteAccess.noteSolved(host)
+            return (d, code)
+        } catch is NeedsHuman {
+            throw SiteIndexerError.needsHuman(host)
+        } catch let e as SiteIndexerError {
+            throw e
+        } catch {
+            throw SiteIndexerError.challenge(host)
+        }
+    }
+
+    static func isChallenge(_ body: String, headers: HTTPURLResponse?) -> Bool { SiteAccess.isChallenge(body, headers: headers) }
 
     // MARK: lecture de la page de résultats
 
@@ -506,11 +571,7 @@ public actor SiteIndexer: IndexerSource {
     }
 
     func torrentFile(_ url: URL, name: String) async throws -> TorrentPayload {
-        let data: Data, resp: URLResponse
-        do { (data, resp) = try await session.data(from: url) } catch {
-            throw SiteIndexerError.unreachable(url.host ?? "", reason: NetworkReason.describe(error))
-        }
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let (data, code) = try await load(URLRequest(url: url))
         guard code < 400, data.first == UInt8(ascii: "d") else { throw SiteIndexerError.noMagnet }
         let safe = name.components(separatedBy: CharacterSet(charactersIn: "/\\:")).joined(separator: "_")
         return .file(data, name: safe + ".torrent")

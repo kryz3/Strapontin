@@ -31,8 +31,30 @@ final class TrackerModel: ObservableObject {
     @Published var lastCheck: Date?
     @Published var log: [String] = []
 
-    private let d = UserDefaults.standard
-    private var pool: IndexerPool?
+    let d = UserDefaults.standard
+    var pool: IndexerPool?
+
+    // MARK: fiabilité des sources (voir TrackerModel+Access)
+    /// Santé des sources d'une recherche à l'autre : 3 échecs → mise de côté, puis revérifiée.
+    let health = SourceHealth()
+    /// Sources mises de côté : identifiant → (retour prévu, dernière erreur).
+    @Published var sidelined: [String: (until: Date, reason: String)] = [:]
+    /// Bonnes nouvelles à montrer un moment (« 1337x répond de nouveau », « définition mise à jour »).
+    @Published var notices: [String] = []
+    /// Ce qu'on sait de l'accès à chaque hôte : passé par le navigateur intégré, joint par le DNS de secours.
+    @Published var browserHosts: Set<String> = []
+    @Published var dnsHosts: [String: String] = [:]
+    /// FlareSolverr (facultatif) : son adresse, et ce qui ne va pas s'il ne répond pas.
+    @Published var flareSolverrAddress: String {
+        didSet { d.set(flareSolverrAddress, forKey: "flareSolverr"); configureAccess() }
+    }
+    @Published var flareSolverrProblem: String?
+    /// Définition mise à jour toute seule : identifiant de source → ce qui a changé.
+    @Published var definitionNotes: [String: String] = [:]
+    /// Source Torznab dont le site semble avoir déménagé : identifiant → nouvel hôte proposé.
+    @Published var torznabMoves: [String: String] = [:]
+    var definitionChecks: [String: Date] = [:]
+    var recheckLoop: Task<Void, Never>?
     private var incompleteChecked = false
     private var loop: Task<Void, Never>?
     private let stateURL: URL
@@ -120,7 +142,10 @@ final class TrackerModel: ObservableObject {
             .appendingPathComponent("Strapontin", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         stateURL = dir.appendingPathComponent("tracker.json")
+        flareSolverrAddress = d.string(forKey: "flareSolverr") ?? ""
         loadState()
+        configureAccess()
+        startReliability()
     }
 
     /// Une source prête : active, avec une adresse et une clé (un site : avec sa définition).
@@ -218,6 +243,11 @@ final class TrackerModel: ObservableObject {
     }
 
     func unsupportedReason(_ definitionId: String) -> String? { unsupportedSites[definitionId]?.reason }
+
+    /// Oublie les mises à l'écart dont la raison correspond (elles seront revérifiées).
+    func forgetUnsupported(where match: (String) -> Bool) {
+        unsupportedSites = unsupportedSites.filter { !match($0.value.reason) }
+    }
 
     /// Sites de la liste vérifiés par une vraie recherche (date) : seuls ceux-là sont proposés à l'ajout.
     @Published private(set) var verifiedSites: [String: Date] = {
@@ -420,7 +450,7 @@ final class TrackerModel: ObservableObject {
         } else {
             p = IndexerPool(indexers.filter(isReady).compactMap { ix in
                 makeSource(ix).map { .init(id: ix.id, name: ix.name, source: $0) }
-            })
+            }, health: health)
         }
         pool = p
         Self.journal("Sources interrogées : " + indexers.map { "\($0.name) (\(isReady($0) ? "prête" : $0.enabled ? "pas prête" : "inactive"))" }.joined(separator: ", "))
@@ -432,8 +462,9 @@ final class TrackerModel: ObservableObject {
     /// Fiche : les sources qui n'ont pas répondu à la recherche de ses versions (une par ligne).
     @Published private(set) var versionFailures: [String: String] = [:]
 
-    private func noteFailures(_ p: IndexerPool) async {
+    func noteFailures(_ p: IndexerPool) async {
         sourceWarnings = await failureLines(p)
+        await react(to: p.failedSources)
     }
 
     /// Les sources qui n'ont pas répondu à la dernière recherche, une par ligne (« Nom : raison ») ; nil si aucune.
@@ -541,6 +572,7 @@ final class TrackerModel: ObservableObject {
                       + " · ex. : " + items.prefix(3).map(\.releaseName).joined(separator: " | "))
         if media.kind == .movie { noteVersions(ranked.count, for: media.key) }
         versionFailures[media.key] = await failureLines(t)
+        await react(to: t.failedSources)
         return ranked
     }
 

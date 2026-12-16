@@ -36,6 +36,8 @@ struct TrackerView: View {
                         .padding(.horizontal, 12).padding(.bottom, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                SourceActions().padding(.horizontal, 12).padding(.bottom, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 switch pane {
                 case 0: searchPane
                 case 1: followsPane
@@ -219,6 +221,7 @@ struct TrackerSettings: View {
                 Text("Toutes les sources actives sont interrogées ensemble, et leurs résultats réunis. En cas de doublon, la plus haute dans la liste l'emporte ; si l'une est en panne, les autres répondent quand même. Les sites publics ne demandent ni compte ni clé. Les clés API d'un indexeur privé restent sur ce Mac, dans des fichiers que toi seul peux lire.")
                     .foregroundStyle(.secondary)
             }
+            AccessSettings()
             Section("Suivi automatique") {
                 Toggle("Télécharger tout seul les films et séries suivis", isOn: $model.autoEnabled)
                 Stepper("Vérifier toutes les \(model.checkMinutes) min", value: $model.checkMinutes, in: 5...240, step: 5)
@@ -431,6 +434,7 @@ private struct IndexerSection: View {
                     Text(shown).font(.caption).foregroundStyle(shown.hasPrefix("✓") ? Color.secondary : Color.orange)
                         .lineLimit(4).fixedSize(horizontal: false, vertical: true)
                 }
+                SourceAccessStatus(ix: current) { runTest() }
             }
             .opacity(current.enabled ? 1 : 0.5)
             Spacer()
@@ -502,6 +506,134 @@ private struct IndexerSection: View {
                 Text("Fournie par la configuration de build (.env). Modifie l'adresse ou la clé pour utiliser tes propres réglages.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+/// Ce qui se passe pour l'accès à une source : mise de côté, case à cocher, Cloudflare passé, DNS de secours,
+/// définition mise à jour, site qui a déménagé. Chaque état dit quoi faire, avec son bouton.
+struct SourceAccessStatus: View {
+    let ix: IndexerConfig
+    var retest: () -> Void = {}
+    @ObservedObject private var model = TrackerModel.shared
+    @ObservedObject private var solver = WebSolver.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let h = model.humanHost(of: ix, waiting: solver.waitingHuman) {
+                HStack(spacing: 8) {
+                    Label("\(h) demande de cocher « Je suis humain »", systemImage: "hand.tap.fill")
+                        .foregroundStyle(.orange)
+                    Button("Ouvrir la vérification") { solver.showChallenge(h) { retest() } }.controlSize(.small)
+                }
+            }
+            if let p = model.sidelined[ix.id] {
+                HStack(spacing: 8) {
+                    Label("Mise de côté jusqu'à \(p.until.formatted(date: .omitted, time: .shortened)) après 3 échecs : \(p.reason)",
+                          systemImage: "pause.circle.fill")
+                        .foregroundStyle(.orange).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    Button("Réessayer maintenant") { model.retryNow(ix.id) }.controlSize(.small)
+                }
+            }
+            if let h = model.hosts(of: ix).first(where: model.browserHosts.contains) {
+                Label("Cloudflare passé par le navigateur intégré (\(h))", systemImage: "checkmark.shield")
+                    .foregroundStyle(.secondary)
+            }
+            if let h = model.hosts(of: ix).first(where: { model.dnsHosts[$0] != nil }) {
+                Label("Joint grâce au DNS de secours (\(model.dnsHosts[h] ?? "")) : le DNS de ton Mac ne trouve pas \(h)",
+                      systemImage: "network.badge.shield.half.filled")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let n = model.definitionNotes[ix.id] {
+                Label(n, systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.secondary)
+            }
+            if let h = model.torznabMoves[ix.id] {
+                HStack(spacing: 8) {
+                    Label("La définition Prowlarr de ce site donne une nouvelle adresse : \(h)", systemImage: "arrow.right.circle.fill")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    Button("Utiliser cette adresse") { model.applyMove(ix.id); retest() }.controlSize(.small)
+                }
+            }
+        }
+        .font(.caption)
+    }
+}
+
+/// Réglages › Recherche : comment Strapontin passe les protections des sites (rien à régler d'habitude).
+struct AccessSettings: View {
+    @ObservedObject private var model = TrackerModel.shared
+    @State private var check: String?
+    @State private var checking = false
+
+    var body: some View {
+        Section {
+            LabeledContent("Sites protégés par Cloudflare") {
+                Text("ouverts par le navigateur intégré (moteur de Safari)").foregroundStyle(.secondary)
+            }
+            HStack {
+                TextField("FlareSolverr (facultatif)", text: $model.flareSolverrAddress, prompt: Text("localhost:8191"))
+                Button("Tester") { runCheck() }.disabled(model.flareSolverrAddress.trimmingCharacters(in: .whitespaces).isEmpty || checking)
+                if checking { ProgressView().controlSize(.small) }
+            }
+            if let c = check ?? model.flareSolverrProblem.map({ "✗ " + $0 + " Les sites protégés passent quand même par le navigateur intégré." }) {
+                Text(c).font(.caption).foregroundStyle(c.hasPrefix("✓") ? Color.secondary : Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            LabeledContent("DNS de secours") {
+                Text(model.dnsHosts.isEmpty ? "Cloudflare, puis Google : seulement si le DNS du Mac ne trouve pas un site"
+                     : "utilisé pour " + model.dnsHosts.keys.sorted().joined(separator: ", "))
+                    .foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+            }
+        } header: {
+            Text("Accès aux sites")
+        } footer: {
+            Text("Rien à installer : un site protégé est ouvert par le moteur de Safari, dans une fenêtre invisible. S'il demande de cocher « Je suis humain », la source le dit avec un bouton « Ouvrir la vérification » : un clic, et c'est retenu. FlareSolverr, si tu en as un, est essayé d'abord. Une source qui échoue 3 fois de suite est mise de côté un moment, puis revérifiée toute seule ; les définitions des sites sont remises à jour chaque semaine, et dès qu'un site ne répond plus.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func runCheck() {
+        guard let f = FlareSolverr(address: model.flareSolverrAddress, timeout: 8) else { return }
+        checking = true
+        check = nil
+        Task {
+            do {
+                let v = try await f.check()
+                check = "✓ FlareSolverr \(v) répond : il est essayé en premier pour les sites protégés."
+                model.flareSolverrProblem = nil
+            } catch {
+                check = "✗ " + error.localizedDescription + " Les sites protégés passent quand même par le navigateur intégré."
+            }
+            checking = false
+        }
+    }
+}
+
+/// Sous un résultat de recherche : les sites qui attendent un clic « Je suis humain » (avec le bouton), et les bonnes
+/// nouvelles du moment (source qui répond de nouveau, définition mise à jour).
+struct SourceActions: View {
+    var retry: (() -> Void)?
+    @ObservedObject private var model = TrackerModel.shared
+    @ObservedObject private var solver = WebSolver.shared
+
+    var body: some View {
+        if !solver.waitingHuman.isEmpty || !model.notices.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(solver.waitingHuman.sorted(), id: \.self) { h in
+                    HStack(spacing: 10) {
+                        Image(systemName: "hand.tap.fill").foregroundStyle(.orange)
+                        Text("\(h) demande de cocher « Je suis humain » avant de répondre.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Ouvrir la vérification") { solver.showChallenge(h) { retry?() } }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                    }
+                }
+                ForEach(model.notices, id: \.self) { n in
+                    Label(n, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.system(size: 12))
         }
     }
 }

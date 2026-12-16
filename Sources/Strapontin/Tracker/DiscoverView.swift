@@ -769,6 +769,7 @@ struct PreviewDetailView: View {
                 if !loadingVersions, let f = tracker.versionFailures[m.key] {
                     ProblemNote.sources(f, blocking: versions.isEmpty).font(.system(size: 12))
                 }
+                SourceActions { Task { await loadVersions(m) } }
             }
             if versionsOpen {
             VStack(spacing: 2) {
@@ -969,6 +970,7 @@ struct TrackerResultsSheet: View {
             if !loading, searchError == nil, let f = tracker.versionFailures[media.key] {
                 ProblemNote.sources(f, blocking: versions.isEmpty).font(.system(size: 12))
             }
+            SourceActions()
             ScrollView {
                 VStack(spacing: 2) {
                     ForEach(Array(versions.enumerated()), id: \.element.id) { i, r in
