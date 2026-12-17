@@ -82,7 +82,7 @@ struct CastRemoteView: View {
         }
         .padding(20)
         .frame(width: 420)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
         .background(shortcuts)
     }
@@ -95,8 +95,12 @@ struct CastRemoteView: View {
                 Text(phaseText).font(.system(size: 12)).foregroundStyle(phaseColor)
             }
             Spacer()
-            Button(role: .destructive) { Task { await session.stop() } } label: { Label("Arrêter", systemImage: "stop.fill") }
-                .disabled(!session.isActive).help("Arrêter la lecture sur la télé (Échap)")
+            if session.isActive {
+                Button(role: .destructive) { Task { await session.stop() } } label: { Label("Arrêter", systemImage: "stop.fill") }
+                    .help("Arrêter la lecture sur la télé (Échap)")
+            } else if session.device != nil {
+                Button("Fermer") { Task { await session.stop(); cast.closeRemote() } }
+            }
         }
     }
 
