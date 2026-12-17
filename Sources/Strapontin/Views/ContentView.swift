@@ -306,6 +306,8 @@ struct StatusPill: View {
     @EnvironmentObject var store: LibraryStore
     var body: some View {
         VStack(spacing: 8) {
+            // la télé lit quelque chose envoyé par le Mac : toujours visible, avec la télécommande
+            CastMiniBar()
             // panne TMDb qui dure : reste affichée tant qu'elle dure (fiches, affiches et Découvrir en dépendent)
             if let t = store.tmdbProblem {
                 HStack(spacing: 10) {

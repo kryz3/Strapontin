@@ -23,6 +23,8 @@ protocol PlayerActions: AnyObject {
     func retryLive()
     func retryPlayback()
     func close()
+    /// Envoyer ce qu'on regarde à une télé (le lecteur du Mac se ferme).
+    func castTo(_ device: CastDevice)
     /// Direct : changer de qualité (variante de la chaîne).
     func selectQuality(_ variantID: String)
     /// Film ou épisode en streaming : changer de version (VF, VOSTFR, 4K…) à la même position.
@@ -325,6 +327,7 @@ struct PlayerControlsView: View {
                         TracksPanel(audio: model.audioTracks, subs: model.subTracks, qualities: live.qualities,
                                     currentQuality: live.currentQuality, selectQuality: actions.selectQuality) { t, type in actions.select(t, type: type) }
                     }
+                    CastButton(actions: actions)
                     VolumeControl(volume: model.volume, muted: model.muted, set: actions.setVolume, mute: actions.toggleMute)
                     Button(action: actions.toggleMini) {
                         Image(systemName: model.mini ? "pip.exit" : "pip.enter").font(.system(size: 14, weight: .bold))
@@ -444,6 +447,7 @@ struct PlayerControlsView: View {
                     }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                     .help("Vitesse de lecture")
+                    CastButton(actions: actions)
                     VolumeControl(volume: model.volume, muted: model.muted, set: actions.setVolume, mute: actions.toggleMute)
                     Button(action: actions.toggleMini) {
                         Image(systemName: model.mini ? "pip.exit" : "pip.enter").font(.system(size: 14, weight: .bold))
@@ -899,5 +903,19 @@ struct ShortcutsHelp: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .onTapGesture(perform: close)
+    }
+}
+
+/// Bouton « Regarder sur la télé » du lecteur : la liste des télés, puis l'envoi.
+struct CastButton: View {
+    let actions: PlayerActions
+    @State private var open = false
+    var body: some View {
+        Button { open.toggle() } label: { Image(systemName: "tv").font(.system(size: 14, weight: .bold)) }
+            .buttonStyle(GlassCircle(size: 38))
+            .help("Regarder sur la télé")
+            .popover(isPresented: $open, arrowEdge: .top) {
+                CastPicker { d in open = false; actions.castTo(d) }
+            }
     }
 }

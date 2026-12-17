@@ -83,6 +83,13 @@ public final class CastSession: ObservableObject {
         server.allowedHost = device.host
         server.hostAddress = LocalAddress.toward(device.host) ?? "127.0.0.1"
         var m = media
+        // une chaîne en direct n'est pas lue d'abord : une connexion de plus chez le fournisseur pourrait être refusée
+        // (abonnement à une connexion) ; un flux HLS se reconnaît à son adresse
+        if m.format == nil, case .live(let u, _) = m.source {
+            let hls = u.pathExtension.lowercased() == "m3u8"
+            m.format = MediaFormat(container: hls ? "hls" : "mpegts", videoCodec: nil, audioCodec: nil, isHLS: hls)
+            self.media = m
+        }
         if m.format == nil, let pipeline {
             phase = .preparing(m.isLive ? "Ouverture de la chaîne…" : "Lecture du fichier…")
             do {
@@ -141,6 +148,13 @@ public final class CastSession: ObservableObject {
             try await renderer.load(url, mime: plan.mime, title: media.title, duration: media.format?.duration,
                                     captions: captionsURL, artwork: media.artwork, byteSeek: plan.byteSeek)
             try await renderer.play()
+        } catch let f as UPnPFault where f.code == 714 && plan.route == .serveFile && pipeline != nil {
+            // la télé refuse ce type de fichier : on le lui recoupe en MPEG-TS, ce qu'elles lisent toutes
+            let audio: CastPlan.AudioAction = media.format?.audioCodec == nil ? .none : .copy
+            self.plan = CastPlan(route: .convert(audio: audio, video: .copy), mime: "video/mpeg", byteSeek: false, seekable: true,
+                                 reason: "la télé refuse le \(media.format?.container ?? "fichier") : recoupé en MPEG-TS")
+            await send(at: start)
+            return
         } catch {
             fail(map(error)); return
         }

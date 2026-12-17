@@ -115,6 +115,54 @@ final class EssaiHarness: ObservableObject {
             for e in pub { if let r = t.unsupportedReason(e.id) { print("ESSAI écarté \(e.id) | \(r.prefix(160))") } }
             for e in pub where t.isVerified(e.id) { print("ESSAI ok \(e.id)") }
             fflush(stdout)
+        // cast (copie d'essai, fausse télé sur la boucle locale : STRAPONTIN_ESSAI_SSDP=127.0.0.1:port)
+        case "cast-chercher":
+            Task {
+                await CastController.shared.scan()
+                let c = CastController.shared
+                print("ESSAI cast télés", c.devices.map { "\($0.name) [\($0.model ?? "?")] samsung=\($0.isSamsung) hls=\($0.capabilities.acceptsHLS)" },
+                      "problème:", c.scanProblem ?? "-"); fflush(stdout)
+            }
+        case "lecteur-fichier":   // lecteur-fichier:<chemin> : lit un fichier dans le lecteur
+            PlayerController.play([PlayItem(path: arg, title: (arg as NSString).lastPathComponent, start: 0)])
+        case "lecteur-direct":    // lecteur-direct:<url> : une « chaîne » (flux continu)
+            let e = IPTVEntry(id: "essai-1", name: "Chaîne d'essai", url: arg, tvgId: nil, logo: nil, group: "Essai", number: 1, kind: .live, playlist: "essai")
+            let item = PlayItem(path: arg, title: e.name, subtitle: e.group, start: 0,
+                                live: LiveInfo(entry: e, alternates: [], userAgent: "Strapontin-Essai/1", referer: ""))
+            PlayerController.play([item])
+        case "caster-lecteur":    // comme le bouton « Envoyer » du lecteur, vers la première télé trouvée
+            if let d = CastController.shared.devices.first { PlayerController.current?.castTo(d) }
+            else { print("ESSAI cast : aucune télé"); fflush(stdout) }
+        case "cast-etat":
+            let s = CastController.shared.session
+            print("ESSAI cast état", s.phase, "pos", Int(s.position), "durée", s.duration.map { Int($0) } ?? -1, "vol", s.volume ?? -1,
+                  "plan", s.plan?.reason ?? "-", "lue", s.fetched); fflush(stdout)
+        case "cast-cmd":   // pause | lecture | avance:<s> | aller:<s> | volume:<n> | suivant | precedent | stop
+            let s = CastController.shared.session
+            let p = arg.split(separator: ":").map(String.init)
+            Task {
+                switch p[0] {
+                case "pause", "lecture": await s.togglePause()
+                case "avance": await s.skip(Double(p[1]) ?? 10)
+                case "aller": await s.seek(to: Double(p[1]) ?? 0)
+                case "volume": await s.setVolume(Int(p[1]) ?? 20)
+                case "suivant": await s.step(1)
+                case "precedent": await s.step(-1)
+                case "stop": await s.stop()
+                default: break
+                }
+            }
+        case "vue-cast":   // vue-cast:<chemin.png> : la liste des télés, rendue pour la capture
+            let host = NSHostingView(rootView: CastPicker { _ in }.frame(width: 340, height: 260).background(Color(nsColor: .windowBackgroundColor)))
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 260), styleMask: [.titled], backing: .buffered, defer: false)
+            w.title = "Essai cast"
+            w.isReleasedWhenClosed = false
+            w.contentView = host
+            w.appearance = NSAppearance(named: .darkAqua)
+            w.orderFront(nil)
+            Self.conceal(w)
+            let path = arg
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.snapshot(w, to: path); w.close() }
         case "sources-etat":   // état de chaque source, pour le journal d'essai
             Task {
                 let t = TrackerModel.shared

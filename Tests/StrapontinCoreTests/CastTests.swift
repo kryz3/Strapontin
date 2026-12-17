@@ -176,6 +176,30 @@ final class CastSessionTests: XCTestCase {
         XCTAssertEqual(e.localizedDescription, "[TV] Salon refuse cette vidéo (type de fichier refusé).")
     }
 
+    /// La télé refuse le MKV : l'app le lui recoupe en MPEG-TS toute seule, sans rien demander.
+    func testRefusedFileIsRecutAutomatically() async throws {
+        tv.accepted = ["video/mpeg"]
+        let d = try await discover()
+        let s = CastSession(pipeline: StubPipeline())
+        await s.start(CastMedia(source: .file(try file("z.mkv")), title: "Z",
+                                format: MediaFormat(container: "matroska", videoCodec: "h264", audioCodec: "ac3", duration: 600)), on: d)
+        try await wait(s, for: "lecture") { $0.phase == .playing }
+        XCTAssertEqual(s.plan?.route, .convert(audio: .copy, video: .copy))
+        XCTAssertEqual(s.plan?.reason, "la télé refuse le matroska : recoupé en MPEG-TS")
+        await s.stop()
+    }
+
+    /// Une chaîne en direct n'est pas lue avant d'être envoyée (une seule connexion chez le fournisseur).
+    func testLiveChannelIsNotProbedFirst() async throws {
+        let d = try await discover()
+        let pipe = StubPipeline()
+        let s = CastSession(pipeline: pipe)
+        await s.start(CastMedia(source: .live(URL(string: "http://127.0.0.1:9/live/1.ts")!, headers: [:]), title: "Chaîne"), on: d)
+        XCTAssertEqual(pipe.probes, 0)
+        XCTAssertEqual(s.plan?.route, .relay)
+        await s.stop()
+    }
+
     func testATVThatNeverFetchesIsReported() async throws {
         tv.neverFetch = true
         let d = try await discover()
@@ -220,8 +244,11 @@ final class StubPipeline: MediaPipeline, @unchecked Sendable {
     private let lock = NSLock()
     private var _starts: [Double] = []
     var starts: [Double] { lock.lock(); defer { lock.unlock() }; return _starts }
+    private var _probes = 0
+    var probes: Int { lock.lock(); defer { lock.unlock() }; return _probes }
     func probe(_ source: CastMedia.Source, audioIndex: Int?) async throws -> MediaFormat {
-        MediaFormat(container: "matroska", videoCodec: "h264", audioCodec: "dts")
+        lock.lock(); _probes += 1; lock.unlock()
+        return MediaFormat(container: "matroska", videoCodec: "h264", audioCodec: "dts")
     }
     func convert(_ source: CastMedia.Source, start: Double, audio: CastPlan.AudioAction, audioIndex: Int?, into sink: StreamSink) async throws {
         lock.lock(); _starts.append(start); lock.unlock()

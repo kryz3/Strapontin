@@ -836,6 +836,11 @@ final class PlayerController: NSObject, NSWindowDelegate {
     }
 
     /// Ferme la lecture : progression sauvegardée, mpv arrêté (sa fenêtre se ferme), retour à la bibliothèque.
+    func castTo(_ device: CastDevice) {
+        saveProgress()
+        CastController.shared.castFromPlayer(to: device)
+    }
+
     func close() {
         guard !closing else { return }
         closing = true
