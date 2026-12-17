@@ -1,0 +1,8 @@
+module Cavformat [system] {
+    header "shim.h"
+    link "avformat"
+    link "avcodec"
+    link "swresample"
+    link "avutil"
+    export *
+}
