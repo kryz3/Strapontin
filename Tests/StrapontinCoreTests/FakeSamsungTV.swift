@@ -1,0 +1,219 @@
+import Foundation
+import Network
+@testable import StrapontinCore
+
+/// Une fausse télé Samsung (DLNA), sur la boucle locale seulement : elle répond au M-SEARCH, donne sa description,
+/// obéit aux commandes AVTransport / RenderingControl, et vient vraiment chercher la vidéo comme une Samsung
+/// (HEAD avec getcontentFeatures.dlna.org, puis GET Range: bytes=0-). Elle applique les règles des Samsung documentées
+/// par Universal Media Server / Jellyfin : types MIME acceptés, pas d'avance sans DLNA.ORG_OP=01.
+final class FakeSamsungTV: @unchecked Sendable {
+    let model: String
+    /// Types MIME acceptés (ce que renvoie GetProtocolInfo) ; un autre type → erreur UPnP 714.
+    var accepted = ["video/x-matroska", "video/mp4", "video/mpeg", "video/mp2t", "video/vnd.dlna.mpeg-tts", "video/avi"]
+    /// Ne vient pas chercher la vidéo (télé derrière un pare-feu…).
+    var neverFetch = false
+
+    private(set) var httpPort: UInt16 = 0
+    private(set) var ssdpPort: UInt16 = 0
+    private let queue = DispatchQueue(label: "fake.tv")
+    private var listener: NWListener?
+    private var udp: Int32 = -1
+    private let lock = NSLock()
+
+    // état
+    private(set) var actions: [String] = []
+    private(set) var currentURI: String?
+    private(set) var currentMeta: String?
+    private(set) var fetches: [(method: String, headers: [String: String], status: Int, bytes: Int)] = []
+    private(set) var state = "NO_MEDIA_PRESENT"
+    private var playStart: Date?
+    private var basePos: Double = 0
+    private(set) var volume = 20
+    private(set) var muted = false
+
+    init(model: String = "QE55Q80TATXXC") { self.model = model }
+
+    func start() throws {
+        let l = try NWListener(using: .tcp, on: .any)
+        let ready = DispatchSemaphore(value: 0)
+        l.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        l.newConnectionHandler = { [weak self] c in self?.serve(c) }
+        l.start(queue: queue)
+        _ = ready.wait(timeout: .now() + 3)
+        httpPort = l.port!.rawValue
+        listener = l
+        // SSDP : un port UDP sur 127.0.0.1
+        udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        var a = sockaddr_in()
+        a.sin_family = sa_family_t(AF_INET); a.sin_port = 0
+        inet_pton(AF_INET, "127.0.0.1", &a.sin_addr)
+        _ = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(udp, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(udp, $0, &len) } }
+        ssdpPort = UInt16(bigEndian: a.sin_port)
+        let fd = udp, port = httpPort
+        Thread {
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while true {
+                var from = sockaddr_in(); var fl = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let n = withUnsafeMutablePointer(to: &from) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(fd, &buf, buf.count, 0, $0, &fl) } }
+                if n <= 0 { return }
+                let msg = String(decoding: buf[0..<n], as: UTF8.self)
+                guard msg.hasPrefix("M-SEARCH"), msg.contains("MediaRenderer") || msg.contains("AVTransport") || msg.contains("ssdp:all") else { continue }
+                let reply = "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: http://127.0.0.1:\(port)/dmr\r\nSERVER: SHP, UPnP/1.0, Samsung UPnP SDK/1.0\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\nUSN: uuid:fake-samsung::urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n"
+                _ = reply.withCString { p in withUnsafePointer(to: &from) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, p, strlen(p), 0, $0, fl) } } }
+            }
+        }.start()
+    }
+
+    func stop() { listener?.cancel(); if udp >= 0 { close(udp); udp = -1 } }
+
+    var position: Double {
+        lock.lock(); defer { lock.unlock() }
+        guard state == "PLAYING", let s = playStart else { return basePos }
+        return basePos + Date().timeIntervalSince(s)
+    }
+
+    // MARK: HTTP
+
+    private func serve(_ c: NWConnection) {
+        c.start(queue: queue)
+        read(c, Data())
+    }
+
+    private func read(_ c: NWConnection, _ buf: Data) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] d, _, done, _ in
+            guard let self else { return }
+            var b = buf; if let d { b.append(d) }
+            guard let end = b.range(of: Data("\r\n\r\n".utf8)) else { if !done { self.read(c, b) } else { c.cancel() }; return }
+            let head = String(decoding: b[..<end.lowerBound], as: UTF8.self)
+            let len = head.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("content-length:") }
+                .flatMap { Int($0.split(separator: ":")[1].trimmingCharacters(in: .whitespaces)) } ?? 0
+            let body = b[end.upperBound...]
+            if body.count < len { self.read(c, b); return }
+            self.handle(c, head: head, body: String(decoding: body.prefix(len), as: UTF8.self))
+        }
+    }
+
+    private func reply(_ c: NWConnection, _ status: Int, _ body: String, type: String = "text/xml; charset=\"utf-8\"") {
+        let d = Data(body.utf8)
+        let h = "HTTP/1.1 \(status) \(status == 200 ? "OK" : "Internal Server Error")\r\nContent-Type: \(type)\r\nContent-Length: \(d.count)\r\nConnection: close\r\n\r\n"
+        c.send(content: Data(h.utf8) + d, isComplete: true, completion: .contentProcessed { _ in c.cancel() })
+    }
+
+    private func handle(_ c: NWConnection, head: String, body: String) {
+        let first = head.components(separatedBy: "\r\n")[0].split(separator: " ")
+        let path = String(first[1])
+        if path == "/dmr" { reply(c, 200, description); return }
+        let action = head.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("soapaction:") }?
+            .split(separator: "#").last.map { $0.replacingOccurrences(of: "\"", with: "") } ?? ""
+        lock.lock(); actions.append(action); lock.unlock()
+        func arg(_ n: String) -> String? {
+            guard let a = body.range(of: "<\(n)>"), let b = body.range(of: "</\(n)>", range: a.upperBound..<body.endIndex) else { return nil }
+            return String(body[a.upperBound..<b.lowerBound])
+                .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+                .replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&amp;", with: "&")
+        }
+        func ok(_ inner: String = "") {
+            reply(c, 200, "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:\(action)Response xmlns:u=\"urn:schemas-upnp-org:service:x:1\">\(inner)</u:\(action)Response></s:Body></s:Envelope>")
+        }
+        func fault(_ code: Int, _ d: String) {
+            reply(c, 500, "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\"><errorCode>\(code)</errorCode><errorDescription>\(d)</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>")
+        }
+        switch action {
+        case "GetProtocolInfo":
+            ok("<Source></Source><Sink>\(accepted.map { "http-get:*:\($0):*" }.joined(separator: ","))</Sink>")
+        case "SetAVTransportURI":
+            let meta = arg("CurrentURIMetaData") ?? ""
+            // le type annoncé dans la fiche DIDL doit être accepté
+            guard let r = meta.range(of: "protocolInfo=\"http-get:*:"),
+                  let mime = meta[r.upperBound...].split(separator: ":").first.map(String.init),
+                  accepted.contains(mime) else { fault(714, "Illegal MIME-type"); return }
+            lock.lock(); currentURI = arg("CurrentURI"); currentMeta = meta; state = "STOPPED"; basePos = 0; lock.unlock()
+            ok()
+        case "Play":
+            guard let uri = currentURI else { fault(701, "Transition not available"); return }
+            lock.lock(); state = "TRANSITIONING"; lock.unlock()
+            ok()
+            if neverFetch { return }
+            fetch(uri) { [weak self] fine in
+                guard let self else { return }
+                self.lock.lock()
+                self.state = fine ? "PLAYING" : "STOPPED"
+                self.playStart = Date()
+                self.lock.unlock()
+            }
+        case "Pause":
+            let p = position
+            lock.lock(); basePos = p; state = "PAUSED_PLAYBACK"; lock.unlock()
+            ok()
+        case "Stop":
+            lock.lock(); state = "STOPPED"; basePos = 0; lock.unlock()
+            ok()
+        case "Seek":
+            // pas d'avance sur une ressource qui ne l'annonce pas (DLNA.ORG_OP=01)
+            guard currentMeta?.contains("DLNA.ORG_OP=01") == true else { fault(710, "Seek mode not supported"); return }
+            let t = arg("Target").flatMap(DIDL.seconds) ?? 0
+            lock.lock(); basePos = t; playStart = Date(); lock.unlock()
+            ok()
+        case "GetTransportInfo":
+            ok("<CurrentTransportState>\(state)</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>")
+        case "GetPositionInfo":
+            ok("<Track>1</Track><TrackDuration>0:00:20</TrackDuration><TrackURI>\(DIDL.escape(currentURI ?? ""))</TrackURI><RelTime>\(DIDL.clock(position))</RelTime><AbsTime>NOT_IMPLEMENTED</AbsTime>")
+        case "GetVolume": ok("<CurrentVolume>\(volume)</CurrentVolume>")
+        case "SetVolume": volume = Int(arg("DesiredVolume") ?? "") ?? volume; ok()
+        case "GetMute": ok("<CurrentMute>\(muted ? 1 : 0)</CurrentMute>")
+        case "SetMute": muted = arg("DesiredMute") == "1"; ok()
+        default: fault(401, "Invalid Action")
+        }
+    }
+
+    /// Comme une Samsung : HEAD (avec getcontentFeatures.dlna.org), puis GET depuis le début ; lit 256 Ko.
+    private func fetch(_ uri: String, done: @escaping (Bool) -> Void) {
+        guard let url = URL(string: uri) else { done(false); return }
+        Task {
+            var head = URLRequest(url: url); head.httpMethod = "HEAD"
+            head.setValue("1", forHTTPHeaderField: "getcontentFeatures.dlna.org")
+            head.setValue("SEC_HHP_[TV] Samsung Q80 Series (55)/1.0 DLNADOC/1.50", forHTTPHeaderField: "User-Agent")
+            if let (_, r) = try? await URLSession.shared.data(for: head), let h = r as? HTTPURLResponse {
+                record("HEAD", h, 0)
+            }
+            var get = URLRequest(url: url)
+            get.setValue("bytes=0-", forHTTPHeaderField: "Range")
+            get.setValue("1", forHTTPHeaderField: "getcontentFeatures.dlna.org")
+            guard let (bytes, r) = try? await URLSession.shared.bytes(for: get), let h = r as? HTTPURLResponse else { done(false); return }
+            var n = 0
+            var first: UInt8?
+            for try await b in bytes { if first == nil { first = b }; n += 1; if n >= 256 * 1024 { break } }
+            record("GET", h, n)
+            done(h.statusCode < 400 && n > 0)
+        }
+    }
+
+    private func record(_ m: String, _ h: HTTPURLResponse, _ n: Int) {
+        var hs: [String: String] = [:]
+        for (k, v) in h.allHeaderFields { hs["\(k)".lowercased()] = "\(v)" }
+        lock.lock(); fetches.append((m, hs, h.statusCode, n)); lock.unlock()
+    }
+
+    var description: String {
+        """
+        <?xml version="1.0"?>
+        <root xmlns="urn:schemas-upnp-org:device-1-0" xmlns:sec="http://www.sec.co.kr/dlna">
+         <specVersion><major>1</major><minor>0</minor></specVersion>
+         <device>
+          <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
+          <friendlyName>[TV] Salon</friendlyName>
+          <manufacturer>Samsung Electronics</manufacturer>
+          <modelName>\(model)</modelName>
+          <UDN>uuid:fake-samsung</UDN>
+          <serviceList>
+           <service><serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType><serviceId>urn:upnp-org:serviceId:RenderingControl</serviceId><controlURL>/upnp/control/RenderingControl1</controlURL><eventSubURL>/upnp/event/RenderingControl1</eventSubURL><SCPDURL>/rc.xml</SCPDURL></service>
+           <service><serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType><serviceId>urn:upnp-org:serviceId:ConnectionManager</serviceId><controlURL>/upnp/control/ConnectionManager1</controlURL><eventSubURL>/upnp/event/ConnectionManager1</eventSubURL><SCPDURL>/cm.xml</SCPDURL></service>
+           <service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><serviceId>urn:upnp-org:serviceId:AVTransport</serviceId><controlURL>/upnp/control/AVTransport1</controlURL><eventSubURL>/upnp/event/AVTransport1</eventSubURL><SCPDURL>/avt.xml</SCPDURL></service>
+          </serviceList>
+         </device>
+        </root>
+        """
+    }
+}
