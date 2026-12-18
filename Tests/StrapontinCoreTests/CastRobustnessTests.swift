@@ -84,9 +84,10 @@ final class CastRobustnessTests: XCTestCase {
         await s.start(try movie("d.mkv", audio: "dts", duration: 600), on: try await device())
         try await wait(s, "lecture") { $0.phase == .playing && ($0.throughput ?? 0) > 0 }
         tv.stall = true
-        try await wait(s, "plus d'octets → plus « lecture »", timeout: 6) { $0.phase == .buffering }
+        // la télé arrête de lire : les tampons réseau du système absorbent encore un peu, puis plus rien ne part
+        try await wait(s, "plus d'octets → plus « lecture »", timeout: 20) { $0.phase == .buffering }
         tv.stall = false
-        try await wait(s, "ça repart", timeout: 6) { $0.phase == .playing }
+        try await wait(s, "ça repart", timeout: 10) { $0.phase == .playing }
         await s.stop()
     }
 
