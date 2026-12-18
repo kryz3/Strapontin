@@ -18,7 +18,7 @@ let package = Package(
         // bibliothèques ffmpeg (déjà embarquées avec libmpv) : recoupage en MPEG-TS pour le cast vers une télé
         .systemLibrary(name: "Cavformat", path: "Sources/Cavformat", pkgConfig: "libavformat", providers: [.brew(["ffmpeg"])]),
         .target(name: "CRemux", dependencies: ["Cavformat"], path: "Sources/CRemux",
-                linkerSettings: [.linkedLibrary("avformat"), .linkedLibrary("avcodec"), .linkedLibrary("swresample"), .linkedLibrary("avutil")]),
+                linkerSettings: [.linkedLibrary("avformat"), .linkedLibrary("avcodec"), .linkedLibrary("swresample"), .linkedLibrary("swscale"), .linkedLibrary("avutil")]),
         .target(name: "StrapontinMedia", dependencies: ["CRemux", "StrapontinCore"], path: "Sources/StrapontinMedia"),
         .executableTarget(
             name: "Strapontin",

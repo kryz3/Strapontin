@@ -27,8 +27,9 @@ final class CastPlannerTests: XCTestCase {
     }
 
     func testAV1OnlyFrom2021() throws {
-        XCTAssertEqual(CastPlanner.plan(media(file, container: "matroska", video: "av1", audio: "aac"), for: .samsung(year: 2020)),
-                       .failure(.video("AV1")))
+        let p = try CastPlanner.plan(media(file, container: "matroska", video: "av1", audio: "aac"), for: .samsung(year: 2020)).get()
+        XCTAssertEqual(p.route, .convert(audio: .copy, video: .toH264))
+        XCTAssertEqual(p.reason, "image AV1 réencodée en H.264")
         XCTAssertEqual(try CastPlanner.plan(media(file, container: "matroska", video: "av1", audio: "aac"), for: .samsung(year: 2023)).get().route,
                        .serveFile)
     }
@@ -257,7 +258,7 @@ final class StubPipeline: MediaPipeline, @unchecked Sendable {
         lock.lock(); _probes += 1; lock.unlock()
         return MediaFormat(container: "matroska", videoCodec: "h264", audioCodec: "dts")
     }
-    func convert(_ source: CastMedia.Source, start: Double, audio: CastPlan.AudioAction, audioIndex: Int?, into sink: StreamSink) async throws {
+    func convert(_ source: CastMedia.Source, start: Double, audio: CastPlan.AudioAction, video: CastPlan.VideoAction, audioIndex: Int?, into sink: StreamSink) async throws {
         lock.lock(); _starts.append(start); _running += 1; _maxRunning = max(_maxRunning, _running); lock.unlock()
         defer { lock.lock(); _running -= 1; lock.unlock() }
         var packet = Data(repeating: 0xFF, count: 188 * 64); packet[0] = 0x47

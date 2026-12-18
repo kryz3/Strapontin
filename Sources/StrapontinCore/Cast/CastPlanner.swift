@@ -11,7 +11,8 @@ public struct CastPlan: Equatable, Sendable {
         case convert(audio: AudioAction, video: VideoAction)
     }
     public enum AudioAction: Equatable, Sendable { case copy, toAC3, toAAC, none }
-    public enum VideoAction: Equatable, Sendable { case copy }
+    /// Image recopiée telle quelle, ou réencodée en H.264 (puce vidéo du Mac) pour une télé qui ne lit pas le codec.
+    public enum VideoAction: Equatable, Sendable { case copy, toH264 }
 
     public var route: Route
     /// Type MIME annoncé à la télé.
@@ -35,36 +36,36 @@ public enum CastPlanner {
         let video = f?.videoCodec
         let audio = f?.audioCodec
 
-        // la vidéo elle-même : on la recopie, on ne la réencode pas (une conversion vidéo occuperait le Mac entier)
-        if let video, !caps.videoCodecs.isEmpty, !caps.videoCodecs.contains(video) {
-            return .failure(.video(codecName(video)))
-        }
+        // la vidéo elle-même : recopiée si la télé la lit, sinon réencodée en H.264 par la puce vidéo du Mac
+        let videoAction: CastPlan.VideoAction = (video.map { !caps.videoCodecs.isEmpty && !caps.videoCodecs.contains($0) } ?? false) ? .toH264 : .copy
+        let videoWhy = videoAction == .toH264 ? "image \(codecName(video ?? "")) réencodée en H.264" : nil
         let audioOK = audio.map { caps.audioCodecs.isEmpty || caps.audioCodecs.contains($0) } ?? true
         let audioAction: CastPlan.AudioAction = audio == nil ? .none
             : audioOK ? .copy : (caps.audioCodecs.contains("ac3") || caps.audioCodecs.isEmpty ? .toAC3 : .toAAC)
-        let audioWhy = audioOK ? nil : "son \(codecName(audio ?? "")) converti en \(audioAction == .toAAC ? "AAC" : "AC3")"
+        let audioWhy = [videoWhy, audioOK ? nil : "son \(codecName(audio ?? "")) converti en \(audioAction == .toAAC ? "AAC" : "AC3")"]
+            .compactMap { $0 }.joined(separator: ", ").nilIfEmpty
         let tsMime = caps.mimeByContainer["mpegts"] ?? "video/mpeg"
 
         switch media.source {
         case .file:
             let containerOK = container.map { caps.containers.isEmpty || caps.containers.contains($0) } ?? false
-            if containerOK, audioOK, let container {
+            if containerOK, audioOK, videoAction == .copy, let container {
                 return .success(CastPlan(route: .serveFile, mime: caps.mimeByContainer[container] ?? mime(for: container),
                                          byteSeek: true, seekable: true, reason: "fichier envoyé tel quel"))
             }
             let why = audioWhy ?? "conteneur \(container ?? "inconnu") recoupé en MPEG-TS"
-            return .success(CastPlan(route: .convert(audio: audioAction, video: .copy), mime: tsMime,
+            return .success(CastPlan(route: .convert(audio: audioAction, video: videoAction), mime: tsMime,
                                      byteSeek: false, seekable: true, reason: why))
         case .vod, .live:
             let live = media.isLive
             // un flux HLS (liste .m3u8) : la télé ne le lit pas toujours ; un flux TS déjà lisible est recopié
             let isTS = container == "mpegts" || (f == nil && !(f?.isHLS ?? false))
-            if isTS, audioOK, !(f?.isHLS ?? false) {
+            if isTS, audioOK, videoAction == .copy, !(f?.isHLS ?? false) {
                 return .success(CastPlan(route: .relay, mime: tsMime, byteSeek: false, seekable: false,
                                          reason: live ? "chaîne relayée par le Mac" : "film relayé par le Mac"))
             }
             let why = audioWhy ?? ((f?.isHLS ?? false) ? "flux HLS recoupé en MPEG-TS" : "flux recoupé en MPEG-TS")
-            return .success(CastPlan(route: .convert(audio: audioAction, video: .copy), mime: tsMime,
+            return .success(CastPlan(route: .convert(audio: audioAction, video: videoAction), mime: tsMime,
                                      byteSeek: false, seekable: !live, reason: why))
         }
     }
@@ -87,4 +88,8 @@ public enum CastPlanner {
             "vc1": "VC-1", "mpeg4": "MPEG-4",
         ][c] ?? c.uppercased()
     }
+}
+
+extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

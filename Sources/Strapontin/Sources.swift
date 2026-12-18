@@ -156,6 +156,8 @@ struct PlaySourceButton: View {
                     PlayPill(title: "\(verb) · \(best.short)") { Sources.play(best, key: key, title: title) }
                         .help(best.label)
                 }
+                CastToTVMenu(play: { Sources.play(best, key: key, title: title) }, compact: compact)
+                    .menuStyle(.button).buttonStyle(CircleButtonStyle())
                 if list.count > 1 {
                     Menu {
                         Section("Lire depuis") {

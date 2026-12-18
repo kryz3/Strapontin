@@ -48,8 +48,8 @@ public struct FFmpegPipeline: MediaPipeline {
         } onCancel: { cancel.pointee = 1 }
     }
 
-    public func convert(_ source: CastMedia.Source, start: Double, audio: CastPlan.AudioAction, audioIndex: Int?,
-                        into sink: StreamSink) async throws {
+    public func convert(_ source: CastMedia.Source, start: Double, audio: CastPlan.AudioAction, video: CastPlan.VideoAction,
+                        audioIndex: Int?, into sink: StreamSink) async throws {
         let p = Self.parts(source)
         let cancel = UnsafeMutablePointer<Int32>.allocate(capacity: 1)
         cancel.pointee = 0
@@ -63,7 +63,8 @@ public struct FFmpegPipeline: MediaPipeline {
                     withOptionalCString(p.headers) { hdr in
                         withOptionalCString(p.ua) { ua in
                             var o = cr_options(url: url, headers: hdr, user_agent: ua, start: start,
-                                               audio_index: Int32(audioIndex ?? -1), audio_mode: mode, live: p.live ? 1 : 0)
+                                               audio_index: Int32(audioIndex ?? -1), audio_mode: mode, live: p.live ? 1 : 0,
+                                               video_mode: video == .toH264 ? 1 : 0)
                             let opaque = Unmanaged.passUnretained(bridge).toOpaque()
                             return cr_remux(&o, { opaque, buf, len in
                                 guard let opaque, let buf else { return -1 }

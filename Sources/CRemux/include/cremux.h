@@ -25,6 +25,7 @@ typedef struct {
     int audio_index;          // -1 : la meilleure piste
     int audio_mode;           // cr_audio_mode
     int live;                 // flux en direct : reconnexion
+    int video_mode;           // 0 : image recopiée ; 1 : réencodée en H.264 (puce vidéo du Mac, VideoToolbox)
 } cr_options;
 
 // Renvoie 0 si le bloc est parti, < 0 pour tout arrêter (la télé a raccroché).

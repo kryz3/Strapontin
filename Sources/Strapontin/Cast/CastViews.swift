@@ -26,12 +26,17 @@ struct CastPicker: View {
                         Text([d.manufacturer, d.model].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if d.capabilities.wake, d.mac != nil {
-                        Button("Allumer") { cast.wake(d) }.controlSize(.small).help("Allumer la télé à distance (si elle le permet)")
+                    if d.standby {
+                        Text("en veille").font(.system(size: 11)).foregroundStyle(.secondary)
                     }
-                    Button("Envoyer") { choose(d) }.buttonStyle(.borderedProminent).controlSize(.small)
+                    Button(d.standby ? "Allumer et envoyer" : "Envoyer") { choose(d) }
+                        .buttonStyle(.borderedProminent).controlSize(.small)
+                        .help(d.standby ? "La télé est allumée à distance, puis la vidéo lui est envoyée" : "Envoyer à cette télé")
                 }
                 .padding(.vertical, 2)
+            }
+            if let w = cast.waking {
+                Label("Allumage de \(w)…", systemImage: "power").font(.system(size: 12)).foregroundStyle(.secondary)
             }
             if let p = cast.scanProblem {
                 Label(p, systemImage: "exclamationmark.triangle.fill").font(.system(size: 12)).foregroundStyle(.orange)
@@ -105,6 +110,7 @@ struct CastRemoteView: View {
     }
 
     private var phaseText: String {
+        if let w = cast.waking { return "Allumage de \(w)…" }
         switch session.phase {
         case .idle: return "En attente"
         case .preparing(let s): return s
@@ -292,4 +298,43 @@ struct CastMiniBar: View {
     }
 
     private var isFailed: Bool { if case .failed = session.phase { return true }; return false }
+}
+
+/// « Regarder sur la télé » à côté d'un bouton Lire : la dernière télé choisie d'abord, puis les autres.
+/// `play` est le geste de « Lire » ; la lecture part sur la télé au lieu du Mac.
+struct CastToTVMenu: View {
+    let play: () -> Void
+    var compact = false
+    @ObservedObject private var cast = CastController.shared
+
+    var body: some View {
+        Menu {
+            CastToTVItems(play: play)
+        } label: {
+            Image(systemName: "tv").font(.system(size: compact ? 13 : 16, weight: .semibold))
+        }
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(cast.lastDevice.map { "Regarder sur \($0.name)" } ?? "Regarder sur la télé")
+        .task { if cast.devices.isEmpty { await cast.scan() } }
+    }
+}
+
+/// Les entrées du menu (réutilisées dans les menus contextuels des chaînes).
+struct CastToTVItems: View {
+    let play: () -> Void
+    @ObservedObject private var cast = CastController.shared
+
+    var body: some View {
+        if let last = cast.lastDevice {
+            Button("Sur \(last.name)\(last.standby ? " (l'allumer)" : "")") { cast.playOnTV(last, play) }
+            Divider()
+        }
+        ForEach(cast.devices.filter { $0.id != cast.lastDevice?.id }) { d in
+            Button("\(d.name)\(d.standby ? " (l'allumer)" : "")") { cast.playOnTV(d, play) }
+        }
+        if cast.devices.isEmpty { Text(cast.scanning ? "Recherche des télés…" : "Aucune télé trouvée") }
+        Divider()
+        Button("Chercher les télés") { Task { await cast.scan() } }
+    }
 }

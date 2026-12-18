@@ -18,6 +18,8 @@ public struct CastDevice: Identifiable, Hashable, Codable, Sendable {
     /// Adresse MAC (allumage à distance), si on la connaît.
     public var mac: String?
     public var capabilities: CastCapabilities
+    /// Vue seulement en veille (annonce AirPlay) : à allumer avant d'y envoyer une vidéo.
+    public var standby: Bool = false
 
     public init(id: String, name: String, manufacturer: String? = nil, model: String? = nil, host: String,
                 dlna: DLNAEndpoints? = nil, samsung: SamsungEndpoint? = nil, mac: String? = nil,
@@ -37,6 +39,9 @@ public struct CastDevice: Identifiable, Hashable, Codable, Sendable {
         d.model = model ?? o.model
         d.manufacturer = manufacturer ?? o.manufacturer
         d.capabilities = capabilities.union(o.capabilities)
+        // réveillée dès qu'une des deux vues répond (DLNA) ; le nom choisi par l'utilisateur (AirPlay) est le plus parlant
+        d.standby = (dlna ?? o.dlna) == nil && standby && o.standby
+        if dlna == nil, o.dlna != nil, !name.isEmpty { d.id = o.id }
         return d
     }
 }
@@ -265,6 +270,6 @@ public enum RemoteKey: String, CaseIterable, Sendable {
 public protocol MediaPipeline: Sendable {
     func probe(_ source: CastMedia.Source, audioIndex: Int?) async throws -> MediaFormat
     /// Écrit le MPEG-TS dans `sink` jusqu'à la fin, l'annulation, ou le raccrochage de la télé.
-    func convert(_ source: CastMedia.Source, start: Double, audio: CastPlan.AudioAction, audioIndex: Int?,
-                 into sink: StreamSink) async throws
+    func convert(_ source: CastMedia.Source, start: Double, audio: CastPlan.AudioAction, video: CastPlan.VideoAction,
+                 audioIndex: Int?, into sink: StreamSink) async throws
 }

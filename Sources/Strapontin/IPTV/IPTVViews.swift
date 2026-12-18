@@ -143,6 +143,7 @@ struct LiveTVView: View {
             ForEach(Array(list.enumerated()), id: \.element.id) { i, c in
                 ChannelCard(channel: c, width: 240)
                     .contextMenu {
+                        Menu("Regarder sur la télé") { CastToTVItems(play: { PlayerController.playLive(c) }) }
                         if reorder {
                             Button("Déplacer à gauche") { store.moveFavorite(from: IndexSet(integer: i), to: max(0, i - 1)) }.disabled(i == 0)
                             Button("Déplacer à droite") { store.moveFavorite(from: IndexSet(integer: i), to: min(list.count, i + 2)) }
@@ -332,6 +333,7 @@ struct ChannelCard: View {
         // les noms bruts de la playlist, au survol prolongé
         .help(variants.map { "\($0.label) — \($0.rawName)" }.joined(separator: "\n"))
         .contextMenu {
+            Menu("Regarder sur la télé") { CastToTVItems(play: { PlayerController.playLive(channel) }) }
             Button(store.isFavorite(channel) ? "Retirer des favoris" : "Ajouter aux favoris") { store.toggleFavorite(channel) }
             if variants.count > 1 {
                 Menu("Qualité par défaut") {
@@ -442,6 +444,9 @@ struct VODDetailView: View {
                                 PlayPill(title: resume ? "Reprendre" : "Lire") {
                                     IPTVVOD.play(url: url, mediaKey: nil, title: VODTitle.clean(r.name), progressKey: "stream:" + r.id)
                                 }
+                                CastToTVMenu(play: {
+                                    IPTVVOD.play(url: url, mediaKey: nil, title: VODTitle.clean(r.name), progressKey: "stream:" + r.id)
+                                }).menuStyle(.button).buttonStyle(CircleButtonStyle())
                             }
                         }
                     }

@@ -23,14 +23,14 @@ final class ConversionTests: XCTestCase {
     }
 
     /// Une vidéo H.264 de 20 s avec un son DTS : ce que les Samsung ne lisent pas.
-    func fixture(_ name: String, audio: String) throws -> URL {
+    func fixture(_ name: String, audio: String, video: [String] = ["-c:v", "libx264", "-g", "50", "-pix_fmt", "yuv420p"]) throws -> URL {
         guard let ff = Self.ffmpeg else { throw XCTSkip("ffmpeg absent") }
         try FileManager.default.createDirectory(at: Self.dir, withIntermediateDirectories: true)
         let url = Self.dir.appendingPathComponent(name)
         if !FileManager.default.fileExists(atPath: url.path) {
             try Self.run(ff, ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
                               "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-ac", "6", "-t", "20",
-                              "-c:v", "libx264", "-g", "50", "-pix_fmt", "yuv420p", "-c:a", audio, "-strict", "-2", url.path])
+                              ] + video + ["-c:a", audio, "-strict", "-2", url.path])
         }
         return url
     }
@@ -71,7 +71,7 @@ final class ConversionTests: XCTestCase {
     func testDTSBecomesAC3InMPEGTSWithVideoCopied() async throws {
         let f = try fixture("dts.mkv", audio: "dca")
         let sink = Collect()
-        try await FFmpegPipeline().convert(.file(f), start: 0, audio: .toAC3, audioIndex: nil, into: sink)
+        try await FFmpegPipeline().convert(.file(f), start: 0, audio: .toAC3, video: .copy, audioIndex: nil, into: sink)
         let out = Self.dir.appendingPathComponent("out-ac3.ts")
         try sink.data.write(to: out)
         XCTAssertEqual(sink.data.first, 0x47, "MPEG-TS")
@@ -82,12 +82,29 @@ final class ConversionTests: XCTestCase {
     func testStartingLaterGivesTheRestFromZero() async throws {
         let f = try fixture("ac3.mkv", audio: "ac3")
         let sink = Collect()
-        try await FFmpegPipeline().convert(.file(f), start: 12, audio: .copy, audioIndex: nil, into: sink)
+        try await FFmpegPipeline().convert(.file(f), start: 12, audio: .copy, video: .copy, audioIndex: nil, into: sink)
         let out = Self.dir.appendingPathComponent("out-12.ts")
         try sink.data.write(to: out)
         XCTAssertEqual(try codecs(out), ["h264", "ac3"])
         // départ à l'image clé qui précède 12 s (toutes les 2 s) : il reste ~8 s
         XCTAssertEqual(try duration(out), 8, accuracy: 1.5)
+    }
+
+    /// Une image que la télé ne lit pas (ici MPEG-4 Part 2, comme un vieux XviD) : réencodée en H.264 par la puce du Mac.
+    func testUnreadableImageIsReencodedToH264() async throws {
+        let f = try fixture("mpeg4.mkv", audio: "ac3", video: ["-c:v", "mpeg4", "-q:v", "5"])
+        let sink = Collect()
+        let t0 = Date()
+        try await FFmpegPipeline().convert(.file(f), start: 0, audio: .copy, video: .toH264, audioIndex: nil, into: sink)
+        let out = Self.dir.appendingPathComponent("out-h264.ts")
+        try sink.data.write(to: out)
+        XCTAssertEqual(try codecs(out), ["h264", "ac3"])
+        XCTAssertEqual(try duration(out), 20, accuracy: 1.5)
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 20, "plus vite que le temps réel")
+        // et ça se décode sans erreur
+        guard let ff = Self.ffmpeg else { return }
+        let errors = try Self.run(ff, ["-v", "error", "-i", out.path, "-f", "null", "-"])
+        XCTAssertEqual(errors.trimmingCharacters(in: .whitespacesAndNewlines), "")
     }
 
     func testTVHangingUpStopsTheConversion() async throws {
@@ -98,7 +115,7 @@ final class ConversionTests: XCTestCase {
             func write(_ d: Data) async throws { n += 1; if n > 3 { throw Gone() } }
         }
         let t0 = Date()
-        try await FFmpegPipeline().convert(.file(f), start: 0, audio: .toAC3, audioIndex: nil, into: HangUp())
+        try await FFmpegPipeline().convert(.file(f), start: 0, audio: .toAC3, video: .copy, audioIndex: nil, into: HangUp())
         XCTAssertLessThan(Date().timeIntervalSince(t0), 2)
     }
 }

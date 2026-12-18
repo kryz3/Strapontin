@@ -133,6 +133,11 @@ final class EssaiHarness: ObservableObject {
         case "caster-lecteur":    // comme le bouton « Envoyer » du lecteur, vers la première télé trouvée
             if let d = CastController.shared.devices.first { PlayerController.current?.castTo(d) }
             else { print("ESSAI cast : aucune télé"); fflush(stdout) }
+        case "tele-bouton":   // tele-bouton:<chemin> : comme « Regarder sur la télé › [télé] » à côté de « Lire »
+            if let d = CastController.shared.lastDevice ?? CastController.shared.devices.first {
+                CastController.shared.playOnTV(d) { PlayerController.play([PlayItem(path: arg, title: (arg as NSString).lastPathComponent, start: 0)]) }
+            }
+        case "quitter": NSApp.terminate(nil)
         case "cast-etat":
             let s = CastController.shared.session
             print("ESSAI cast état", s.phase, "pos", Int(s.position), "durée", s.duration.map { Int($0) } ?? -1, "vol", s.volume ?? -1,

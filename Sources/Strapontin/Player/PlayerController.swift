@@ -211,6 +211,8 @@ final class PlayerController: NSObject, NSWindowDelegate {
     var numberTimer: Timer?
 
     static func play(_ items: [PlayItem]) {
+        // « Regarder sur la télé » : la même lecture, envoyée à la télé
+        if let tv = CastController.shared.takePending() { CastController.shared.castItems(items, to: tv); return }
         current?.close()
         guard !items.isEmpty else { return }
         let c = PlayerController(queue: items)

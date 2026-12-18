@@ -6,6 +6,7 @@
 #include <libavutil/opt.h>
 #include <libavutil/channel_layout.h>
 #include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -212,10 +213,105 @@ static int audio_feed(audio_tr *t, AVPacket *pkt, AVStream *in, int64_t shift) {
     return 0;
 }
 
+// Réencodage de l'image en H.264 par la puce vidéo du Mac (VideoToolbox) : pour une télé qui ne lit pas le codec.
+typedef struct {
+    AVCodecContext *dec, *enc;
+    struct SwsContext *sws;
+    AVFrame *frame, *conv;
+    AVRational in_tb;
+} video_tr;
+
+static void video_free(video_tr *t) {
+    avcodec_free_context(&t->dec);
+    avcodec_free_context(&t->enc);
+    sws_freeContext(t->sws);
+    av_frame_free(&t->frame);
+    av_frame_free(&t->conv);
+}
+
+static int video_setup(video_tr *t, AVStream *in, AVStream *out, char *err, int errlen) {
+    const AVCodec *dc = avcodec_find_decoder(in->codecpar->codec_id);
+    const AVCodec *ec = avcodec_find_encoder_by_name("h264_videotoolbox");
+    if (!dc || !ec) { say(err, errlen, "%s", "réencodeur vidéo indisponible"); return -1; }
+    t->dec = avcodec_alloc_context3(dc);
+    avcodec_parameters_to_context(t->dec, in->codecpar);
+    t->dec->pkt_timebase = in->time_base;
+    if (avcodec_open2(t->dec, dc, NULL) < 0) { say(err, errlen, "%s", "image illisible"); return -1; }
+    t->enc = avcodec_alloc_context3(ec);
+    int w = t->dec->width, h = t->dec->height;
+    if (h > 2160) { w = w * 2160 / h; h = 2160; }
+    t->enc->width = w & ~1;
+    t->enc->height = h & ~1;
+    t->enc->pix_fmt = AV_PIX_FMT_NV12;
+    AVRational fr = in->avg_frame_rate.num > 0 ? in->avg_frame_rate : (AVRational){25, 1};
+    t->enc->framerate = fr;
+    t->enc->time_base = in->time_base;
+    t->in_tb = in->time_base;
+    // débit : ~0,12 bit par pixel et par image (1080p25 ≈ 6 Mb/s), au moins 2 Mb/s
+    double fps = av_q2d(fr);
+    int64_t rate = (int64_t)(t->enc->width * (double)t->enc->height * fps * 0.12);
+    t->enc->bit_rate = rate < 2000000 ? 2000000 : rate;
+    t->enc->gop_size = (int)(fps * 2);
+    t->enc->max_b_frames = 0;
+    AVDictionary *eo = NULL;
+    av_dict_set(&eo, "realtime", "1", 0);
+    av_dict_set(&eo, "allow_sw", "1", 0);
+    av_dict_set(&eo, "profile", "high", 0);
+    int r = avcodec_open2(t->enc, ec, &eo);
+    av_dict_free(&eo);
+    if (r < 0) { say(err, errlen, "%s", "la puce vidéo du Mac refuse ce réencodage"); return -1; }
+    t->frame = av_frame_alloc();
+    t->conv = av_frame_alloc();
+    t->conv->format = t->enc->pix_fmt;
+    t->conv->width = t->enc->width;
+    t->conv->height = t->enc->height;
+    if (av_frame_get_buffer(t->conv, 0) < 0) return -1;
+    avcodec_parameters_from_context(out->codecpar, t->enc);
+    out->time_base = t->enc->time_base;
+    out->avg_frame_rate = fr;
+    return 0;
+}
+
+static int video_write(video_tr *t, AVFormatContext *oc, AVStream *out) {
+    AVPacket *p = av_packet_alloc();
+    int r = 0;
+    while (avcodec_receive_packet(t->enc, p) == 0) {
+        p->stream_index = out->index;
+        av_packet_rescale_ts(p, t->enc->time_base, out->time_base);
+        if ((r = av_interleaved_write_frame(oc, p)) < 0) break;
+    }
+    av_packet_free(&p);
+    return r;
+}
+
+// Décode un paquet, convertit chaque image (taille, NV12) et l'encode. `off` : décalage (base de la piste) déjà retiré.
+static int video_feed(video_tr *t, AVPacket *pkt, int64_t off, AVFormatContext *oc, AVStream *out) {
+    int r = avcodec_send_packet(t->dec, pkt);
+    if (r < 0 && r != AVERROR(EAGAIN) && pkt) return 0;   // paquet abîmé : on passe
+    while (avcodec_receive_frame(t->dec, t->frame) == 0) {
+        if (!t->sws) {
+            t->sws = sws_getContext(t->frame->width, t->frame->height, t->frame->format,
+                                    t->enc->width, t->enc->height, t->enc->pix_fmt, SWS_BILINEAR, NULL, NULL, NULL);
+            if (!t->sws) return -1;
+        }
+        if (av_frame_make_writable(t->conv) < 0) return -1;
+        sws_scale(t->sws, (const uint8_t * const *)t->frame->data, t->frame->linesize, 0, t->frame->height,
+                  t->conv->data, t->conv->linesize);
+        int64_t pts = t->frame->best_effort_timestamp != AV_NOPTS_VALUE ? t->frame->best_effort_timestamp : t->frame->pts;
+        t->conv->pts = pts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : pts - off;
+        av_frame_unref(t->frame);
+        if ((r = avcodec_send_frame(t->enc, t->conv)) < 0 && r != AVERROR(EAGAIN)) return r;
+        if ((r = video_write(t, oc, out)) < 0) return r;
+    }
+    return 0;
+}
+
 int cr_remux(const cr_options *o, cr_write_cb cb, void *opaque, volatile int *cancel, char *err, int errlen) {
     AVFormatContext *ic = NULL, *oc = NULL;
     AVIOContext *avio = NULL;
     audio_tr at = {0};
+    video_tr vt = {0};
+    int vtranscode = 0;
     sink_t sink = {cb, opaque, 0};
     int ret = 0;
     int r = open_input(&ic, o->url, o->headers, o->user_agent, o->live, cancel, err, errlen);
@@ -242,9 +338,14 @@ int cr_remux(const cr_options *o, cr_write_cb cb, void *opaque, volatile int *ca
     AVStream *vout = NULL, *aout = NULL;
     if (vin >= 0) {
         vout = avformat_new_stream(oc, NULL);
-        avcodec_parameters_copy(vout->codecpar, ic->streams[vin]->codecpar);
-        vout->codecpar->codec_tag = 0;
-        vout->time_base = ic->streams[vin]->time_base;
+        if (o->video_mode == 1) {
+            if (video_setup(&vt, ic->streams[vin], vout, err, errlen) < 0) { ret = -1; goto end; }
+            vtranscode = 1;
+        } else {
+            avcodec_parameters_copy(vout->codecpar, ic->streams[vin]->codecpar);
+            vout->codecpar->codec_tag = 0;
+            vout->time_base = ic->streams[vin]->time_base;
+        }
     }
     int transcode = 0;
     if (ain >= 0) {
@@ -296,6 +397,14 @@ int cr_remux(const cr_options *o, cr_write_cb cb, void *opaque, volatile int *ca
             av_packet_unref(pkt);
             continue;
         }
+        if (si == vin && vtranscode) {
+            if (video_feed(&vt, pkt, off, oc, vout) < 0) {
+                if (!sink.failed) say(err, errlen, "%s", "réencodage de l'image interrompu");
+                ret = -1; av_packet_unref(pkt); break;
+            }
+            av_packet_unref(pkt);
+            continue;
+        }
         AVStream *out = si == vin ? vout : aout;
         if (pkt->pts != AV_NOPTS_VALUE) pkt->pts -= off;
         if (pkt->dts != AV_NOPTS_VALUE) pkt->dts -= off;
@@ -311,12 +420,14 @@ int cr_remux(const cr_options *o, cr_write_cb cb, void *opaque, volatile int *ca
     av_packet_free(&pkt);
     if (ret == 0 && !(cancel && *cancel)) {
         if (transcode) audio_drain(&at, oc, aout, 1);
+        if (vtranscode) { avcodec_send_frame(vt.enc, NULL); video_write(&vt, oc, vout); }
         av_write_trailer(oc);
     }
     if (sink.failed) { say(err, errlen, "%s", "la télé a raccroché"); ret = ret ? ret : -2; }
 
 end:
     audio_free(&at);
+    video_free(&vt);
     if (avio) { av_freep(&avio->buffer); avio_context_free(&avio); }
     if (oc) avformat_free_context(oc);
     avformat_close_input(&ic);

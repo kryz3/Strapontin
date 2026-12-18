@@ -14,6 +14,7 @@ extension PlayerController {
         let item = PlayItem(path: v?.url ?? e.url, title: e.name, subtitle: e.group, start: 0,
                             live: LiveInfo(entry: e, alternates: store.alternates(e), variants: store.variants(of: e), variantID: v?.id,
                                            userAgent: p?.userAgent ?? "", referer: p?.referer ?? ""))
+        if let tv = CastController.shared.takePending() { CastController.shared.castItems([item], to: tv); return }
         Task { await store.loadShortEPG(e); current?.updateLiveDisplay() }
         if let c = current, c.isLive { c.switchChannel(item); return }
         play([item])

@@ -186,8 +186,10 @@ struct LibraryItemButtons: View {
             } else if let r = item.resumeTarget {
                 PlayPill(title: "Reprendre \(tag(r))") { play(item, resume: true) }
                     .help("Reprendre à \(formatTime(r.position))")
+                CastToTVMenu(play: { play(item, resume: true) }).menuStyle(.button).buttonStyle(CircleButtonStyle())
             } else {
                 PlayPill(title: item.kind == .tv ? "Lire \(item.nextUp.map(tag) ?? "")" : "Lire") { play(item, resume: false) }
+                CastToTVMenu(play: { play(item, resume: false) }).menuStyle(.button).buttonStyle(CircleButtonStyle())
             }
             // façon Netflix : Lecture, Ma liste, et le reste dans ⋯
             if let m = item.media { MyListButton(media: m) }

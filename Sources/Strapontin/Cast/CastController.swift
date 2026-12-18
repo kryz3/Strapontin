@@ -17,6 +17,10 @@ final class CastController: ObservableObject {
     /// Télécommande Samsung de la télé en cours (si l'API répond).
     @Published private(set) var remoteState: SamsungRemote.State = .disconnected
     @Published var remoteOpen = false
+    /// La dernière télé choisie (proposée d'emblée par « Regarder sur la télé »).
+    @Published private(set) var lastDeviceID: String? = UserDefaults.standard.string(forKey: "castLastDevice")
+    /// Une télé en veille qu'on allume avant d'y envoyer la vidéo.
+    @Published private(set) var waking: String?
 
     private var remotes: [String: SamsungRemote] = [:]
     private var activity: NSObjectProtocol?
@@ -40,7 +44,18 @@ final class CastController: ObservableObject {
         session.onProgress = { [weak self] m, p, d in self?.saveProgress(p, d) }
         session.neighbour = { [weak self] m, d in self?.neighbour(m, d) }
         phaseWatch = session.$phase.sink { [weak self] p in self?.phaseChanged(p) }
+        session.autoAdvance = AppSettings.shared.autoplayNext
+        // les télés déjà vues : proposées tout de suite (marquées en veille tant qu'elles n'ont pas répondu)
+        if let d = UserDefaults.standard.data(forKey: "castDevices"), let list = try? JSONDecoder().decode([CastDevice].self, from: d) {
+            devices = list.map { var x = $0; if x.mac != nil { x.standby = true }; return x }
+        }
     }
+
+    private func remember() {
+        if let d = try? JSONEncoder().encode(devices) { UserDefaults.standard.set(d, forKey: "castDevices") }
+    }
+
+    var lastDevice: CastDevice? { devices.first { $0.id == lastDeviceID } ?? (devices.count == 1 ? devices.first : nil) }
 
     // MARK: découverte
 
@@ -50,7 +65,7 @@ final class CastController: ObservableObject {
            let c = t.lastIndex(of: ":"), let port = UInt16(t[t.index(after: c)...]) {
             return [SSDPDiscoverer(target: (String(t[..<c]), port))]
         }
-        return [SSDPDiscoverer()]
+        return [SSDPDiscoverer(), AirPlayDiscoverer()]
     }
 
     func scan() async {
@@ -67,9 +82,16 @@ final class CastController: ObservableObject {
             if let info = await SamsungRemote.info(host: d.host) { found[i].mac = info.mac }
         }
         // les télés déjà connues restent proposées (éteintes : on peut tenter de les allumer)
-        for old in devices where !found.contains(where: { $0.id == old.id }) && old.mac != nil { found.append(old) }
-        devices = found.sorted { $0.name < $1.name }
-        if box.all.isEmpty {
+        for old in devices where !found.contains(where: { $0.id == old.id || (!$0.host.isEmpty && $0.host == old.host) || ($0.mac != nil && $0.mac == old.mac) }) && old.mac != nil {
+            var o = old; o.standby = true; found.append(o)
+        }
+        // une télé déjà connue garde son adresse MAC (allumage) même quand seul le DLNA a répondu
+        for (i, d) in found.enumerated() where d.mac == nil {
+            if let old = devices.first(where: { $0.host == d.host && $0.mac != nil }) { found[i].mac = old.mac; found[i].capabilities.wake = true }
+        }
+        devices = found.sorted { ($0.standby ? 1 : 0, $0.name) < ($1.standby ? 1 : 0, $1.name) }
+        remember()
+        if !box.all.contains(where: { !$0.standby }) {
             scanProblem = devices.isEmpty ? CastError.noDeviceFound.localizedDescription
                 : "Aucune télé n'a répondu. Si elle est en veille, essaie « Allumer »."
         }
@@ -103,9 +125,41 @@ final class CastController: ObservableObject {
     }
 
     private func start(_ m: CastMedia, on device: CastDevice) {
-        Task { await session.start(m, on: device) }
-        connectRemote(device)
+        lastDeviceID = device.id
+        UserDefaults.standard.set(device.id, forKey: "castLastDevice")
+        guard device.standby else {
+            Task { await session.start(m, on: device) }
+            connectRemote(device)
+            openRemote()
+            return
+        }
+        // en veille : on l'allume, on attend qu'elle réponde en DLNA, puis on envoie
         openRemote()
+        Task {
+            guard let awake = await wakeAndWait(device) else {
+                waking = nil
+                scanProblem = "\(device.name) ne s'est pas allumée (ou n'accepte pas l'allumage à distance) : allume-la avec sa télécommande, puis réessaie."
+                return
+            }
+            await session.start(m, on: awake)
+            connectRemote(awake)
+        }
+    }
+
+    /// Allume la télé et attend qu'elle réponde (40 s au plus) ; renvoie la télé réveillée, avec son pilotage DLNA.
+    func wakeAndWait(_ d: CastDevice) async -> CastDevice? {
+        waking = d.name
+        defer { waking = nil }
+        if let mac = d.mac { WakeOnLAN.send(mac: mac) }
+        for i in 0..<8 {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            if i == 2, let mac = d.mac { WakeOnLAN.send(mac: mac) }   // un paquet peut se perdre
+            await scan()
+            if let awake = devices.first(where: { !$0.standby && $0.dlna != nil && ($0.host == d.host || $0.mac == d.mac || $0.id == d.id) }) {
+                return awake
+            }
+        }
+        return nil
     }
 
     static func context(for item: PlayItem) -> CastContext {
@@ -227,6 +281,63 @@ final class CastController: ObservableObject {
             try? await Task.sleep(nanoseconds: 8_000_000_000)
             await scan()
         }
+    }
+
+    // MARK: « Regarder sur la télé » (fiches, épisodes, chaînes)
+
+    /// La prochaine lecture demandée (bouton Lire, chaîne…) part sur cette télé au lieu du lecteur du Mac.
+    private var pending: CastDevice?
+
+    /// Lance `play` (le même geste que « Lire ») en l'envoyant sur `device`.
+    func playOnTV(_ device: CastDevice, _ play: () -> Void) {
+        pending = device
+        play()
+        // rien n'a été lancé (pas de source) : on n'envoie pas la lecture suivante par surprise
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.pending = nil }
+    }
+
+    /// Appelé par le lecteur : la lecture demandée est pour la télé ?
+    func takePending() -> CastDevice? {
+        defer { pending = nil }
+        return pending
+    }
+
+    func castItems(_ items: [PlayItem], to device: CastDevice) {
+        guard !items.isEmpty else { return }
+        let hadPlayer = PlayerController.current != nil
+        PlayerController.current?.close()
+        context = items.map { Self.context(for: $0) }
+        contextIndex = 0
+        let m = context[0].media
+        // le lecteur du Mac lâche d'abord sa connexion au flux (abonnements IPTV à une connexion)
+        Task {
+            if hadPlayer { try? await Task.sleep(nanoseconds: 800_000_000) }
+            self.start(m, on: device)
+        }
+    }
+
+    // MARK: quitter
+
+    /// Quitter pendant que la télé lit : on prévient, et si on quitte, la télé est arrêtée proprement (position gardée).
+    func shouldQuit() -> NSApplication.TerminateReply {
+        guard session.isActive, let d = session.device else { return .terminateNow }
+        let a = NSAlert()
+        a.messageText = "\(d.name) lit « \(session.media?.title ?? "une vidéo") » envoyée par le Mac."
+        a.informativeText = "Quitter Strapontin arrête la lecture sur la télé (la vidéo passe par le Mac). La position est gardée : tu pourras reprendre là où tu en étais."
+        a.addButton(withTitle: "Quitter et arrêter la télé")
+        a.addButton(withTitle: "Annuler")
+        guard EssaiHarness.enabled || a.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+        if let c = context[safe: contextIndex], c.liveEntry == nil, let dur = session.duration {
+            lastSave = .distantPast
+            saveProgress(session.position, dur)
+        }
+        Task {
+            await session.stop()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        // la télé ne répond pas : on quitte quand même au bout de 3 s
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { NSApp.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
     }
 
     // MARK: fenêtre de la télécommande

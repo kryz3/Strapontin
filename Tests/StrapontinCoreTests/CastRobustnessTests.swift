@@ -280,3 +280,33 @@ final class FlakyProvider: @unchecked Sendable {
         _ = ready.wait(timeout: .now() + 3)
     }
 }
+
+final class AirPlayDiscoveryTests: XCTestCase {
+    func testSamsungAnnounceBecomesAWakeableTV() throws {
+        let a = AirPlayDiscoverer.Announce(name: "55\" QLED", txt: ["manufacturer": "Samsung", "model": "QCQ80", "deviceid": "B8:B4:09:71:A2:25"], host: "192.168.0.66")
+        let d = try XCTUnwrap(AirPlayDiscoverer.device(from: a))
+        XCTAssertTrue(d.standby)
+        XCTAssertEqual(d.mac, "B8:B4:09:71:A2:25")
+        XCTAssertTrue(d.capabilities.wake)
+        XCTAssertTrue(d.capabilities.videoCodecs.contains("av1"), "2023 : AV1 lu")
+        // un Mac qui s'annonce en AirPlay n'est pas une télé
+        XCTAssertNil(AirPlayDiscoverer.device(from: .init(name: "MacBook", txt: ["model": "Mac15,3", "deviceid": "AA:BB:CC:DD:EE:FF"], host: nil)))
+        // vue aussi en DLNA (télé allumée) : une seule télé, plus en veille, pilotable
+        let dlna = CastDevice(id: "uuid:tv", name: "[TV] Samsung Q80C", manufacturer: "Samsung Electronics", host: "192.168.0.66",
+                              dlna: DLNAEndpoints(description: URL(string: "http://192.168.0.66:9197/dmr")!, avTransport: URL(string: "http://192.168.0.66:9197/avt")!))
+        let m = d.merged(with: dlna)
+        XCTAssertFalse(m.standby)
+        XCTAssertEqual(m.id, "uuid:tv")
+        XCTAssertEqual(m.name, "55\" QLED")
+        XCTAssertEqual(m.mac, "B8:B4:09:71:A2:25")
+    }
+
+    /// En vrai, lecture seule des annonces Bonjour : STRAPONTIN_LIVE=1 swift test --filter AirPlayDiscoveryTests
+    func testLiveAnnouncesAreRead() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["STRAPONTIN_LIVE"] == nil)
+        let box = Box<[CastDevice]>()
+        box.set([])
+        await AirPlayDiscoverer().scan(timeout: 4) { d in box.set((box.value ?? []) + [d]) }
+        for d in box.value ?? [] { print("LIVE", d.name, d.model ?? "", d.host, d.mac ?? "", d.standby) }
+    }
+}

@@ -50,6 +50,7 @@ public final class CastSession: ObservableObject {
     /// Chaque lancement a son numéro : un lancement plus récent annule ce que fait l'ancien (deux casts coup sur coup).
     private var generation = 0
     private var seekTask: Task<Void, Never>?
+    private var starting = false
     private var lastTraffic: (bytes: Int64, at: Date)?
     private var noticeTask: Task<Void, Never>?
     /// L'adresse du Mac quand on a publié la vidéo (si elle change, les adresses données à la télé sont mortes).
@@ -91,6 +92,12 @@ public final class CastSession: ObservableObject {
     public func start(_ media: CastMedia, on device: CastDevice) async {
         generation += 1
         let gen = generation
+        // un lancement à la fois : le précédent finit de parler à la télé avant que celui-ci ne commence (sinon son
+        // ordre pourrait arriver après le nôtre, et la télé lirait une adresse déjà retirée)
+        while starting { try? await Task.sleep(nanoseconds: 20_000_000) }
+        guard gen == generation else { return }
+        starting = true
+        defer { starting = false }
         if let old = self.device, old.id != device.id, let r = renderer { try? await r.stop() }
         guard gen == generation else { return }
         await teardown(keepDevice: true)
@@ -165,13 +172,13 @@ public final class CastSession: ObservableObject {
                 try await StreamRelay.run(u, headers: h, live: live, into: sink)
             }, name: name)
             offset = 0
-        case .convert(let audio, _):
+        case .convert(let audio, let video):
             guard let pipeline else { return }
             let source = media.source
             let idx = media.format?.audioIndex
             let from = media.isLive ? 0 : start
             url = server.publish(.stream(mime: plan.mime, exclusive: true, captions: captionsURL) { sink, _ in
-                try await pipeline.convert(source, start: from, audio: audio, audioIndex: idx, into: sink)
+                try await pipeline.convert(source, start: from, audio: audio, video: video, audioIndex: idx, into: sink)
             }, name: name)
             offset = from
         }

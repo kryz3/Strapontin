@@ -19,6 +19,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // la télé lit ce que le Mac envoie : on prévient, et on l'arrête proprement
+        MainActor.assumeIsolated { CastController.shared.shouldQuit() }
+    }
+
     func applicationWillTerminate(_ n: Notification) {
         // moteur intégré : arrêté seulement si on ne veut pas continuer à partager
         MainActor.assumeIsolated { TorrentEngine.shared.appWillTerminate() }
