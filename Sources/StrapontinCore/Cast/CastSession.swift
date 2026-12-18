@@ -3,6 +3,10 @@ import Foundation
 
 /// La séance de cast en cours (une seule à la fois) : ce que la télé lit, son état réel lu sur elle, et les commandes.
 /// La télécommande de l'app ne parle qu'à elle.
+///
+/// Vérité du lien : rien n'est supposé. L'état vient de la télé (interrogée chaque seconde) et du serveur du Mac (les
+/// octets qu'elle tire vraiment). Une pause, un arrêt ou un changement de source faits sur la télé elle-même se voient
+/// à la seconde suivante ; « Lecture » n'est affiché que si la télé le dit et reçoit bien la vidéo.
 @MainActor
 public final class CastSession: ObservableObject {
     public enum Phase: Equatable {
@@ -27,6 +31,10 @@ public final class CastSession: ObservableObject {
     @Published public private(set) var muted = false
     /// La télé est venue chercher la vidéo (preuve qu'elle la lit vraiment).
     @Published public private(set) var fetched = false
+    /// Débit réellement tiré par la télé (octets/s, moyenne sur quelques secondes) ; nil avant le premier octet.
+    @Published public private(set) var throughput: Double?
+    /// Message passager (« Commande refusée par la télé : … ») : aucun bouton ne doit échouer en silence.
+    @Published public private(set) var notice: String?
 
     public let server: CastServer
     let pipeline: MediaPipeline?
@@ -39,12 +47,25 @@ public final class CastSession: ObservableObject {
     private var poll: Task<Void, Never>?
     private var failures = 0
     private var startedAt = Date()
+    /// Chaque lancement a son numéro : un lancement plus récent annule ce que fait l'ancien (deux casts coup sur coup).
+    private var generation = 0
+    private var seekTask: Task<Void, Never>?
+    private var lastTraffic: (bytes: Int64, at: Date)?
+    private var noticeTask: Task<Void, Never>?
+    /// L'adresse du Mac quand on a publié la vidéo (si elle change, les adresses données à la télé sont mortes).
+    private var servedFrom: String?
     /// Délai pour que la télé vienne chercher la vidéo, avant de dire qu'elle ne vient pas (pare-feu, autre réseau).
     var fetchDeadline: TimeInterval = 15
+    /// Sans un octet tiré pendant ce temps alors que la télé dit « lecture » : on ne l'affiche plus comme telle.
+    var starvedAfter: TimeInterval = 12
+    /// Enchaîner l'épisode suivant à la fin (comme le lecteur du Mac).
+    public var autoAdvance = true
     /// Prévenu à chaque seconde (pour enregistrer la position de reprise).
     public var onProgress: ((CastMedia, Double, Double?) -> Void)?
     /// Média suivant / précédent (épisode suivant, chaîne ±), fourni par l'app.
     public var neighbour: ((CastMedia, Int) -> CastMedia?)?
+    /// L'adresse du Mac vers une télé (remplaçable pour les essais).
+    var localAddress: (String) -> String? = LocalAddress.toward
 
     public init(server: CastServer = CastServer(), pipeline: MediaPipeline?,
                 makeRenderer: @escaping @Sendable (CastDevice) -> CastRenderer? = { d in
@@ -66,13 +87,18 @@ public final class CastSession: ObservableObject {
 
     // MARK: lancer
 
-    /// Envoie `media` à `device` (remplace ce qui passait).
+    /// Envoie `media` à `device` (remplace ce qui passait ; si c'était sur une autre télé, elle est arrêtée).
     public func start(_ media: CastMedia, on device: CastDevice) async {
+        generation += 1
+        let gen = generation
+        if let old = self.device, old.id != device.id, let r = renderer { try? await r.stop() }
+        guard gen == generation else { return }
         await teardown(keepDevice: true)
         self.device = device
         self.media = media
         self.position = media.startAt
         self.duration = media.format?.duration
+        self.throughput = nil
         guard let r = makeRenderer(device) else { fail(.notSupported("recevoir une vidéo")); return }
         renderer = r
         do {
@@ -81,7 +107,8 @@ public final class CastSession: ObservableObject {
             fail(.localNetworkDenied); return
         }
         server.allowedHost = device.host
-        server.hostAddress = LocalAddress.toward(device.host) ?? "127.0.0.1"
+        servedFrom = localAddress(device.host)
+        server.hostAddress = servedFrom ?? "127.0.0.1"
         var m = media
         // une chaîne en direct n'est pas lue d'abord : une connexion de plus chez le fournisseur pourrait être refusée
         // (abonnement à une connexion) ; un flux HLS se reconnaît à son adresse
@@ -95,9 +122,11 @@ public final class CastSession: ObservableObject {
             do {
                 m.format = try await pipeline.probe(m.source, audioIndex: nil)
             } catch {
+                guard gen == generation else { return }
                 if case .file = m.source { fail(.sourceFailed(error.localizedDescription)); return }
                 // flux : on le relaiera tel quel, la télé dira si elle le lit
             }
+            guard gen == generation else { return }
             self.media = m
             self.duration = m.format?.duration
         }
@@ -111,14 +140,17 @@ public final class CastSession: ObservableObject {
         if let sub = m.subtitleFile, device.capabilities.subtitles != .none, let data = try? Data(contentsOf: sub) {
             captionsURL = server.publish(.data(data, mime: "text/srt"), name: "sous-titres.srt")
         }
-        await send(at: m.startAt)
+        await send(at: m.startAt, generation: gen)
     }
 
     /// Publie la vidéo (depuis `start` secondes s'il faut la convertir) et la donne à la télé.
-    private func send(at start: Double) async {
-        guard let media, let plan, let device, let renderer else { return }
-        if let published { server.unpublish(published) }
+    private func send(at start: Double, generation gen: Int? = nil) async {
+        let gen = gen ?? generation
+        guard gen == generation, let media, let plan, let device, let renderer else { return }
+        poll?.cancel()
+        if let published { server.unpublish(published) }   // arrête aussi la conversion ou le relais d'avant
         fetched = false
+        lastTraffic = nil
         phase = .preparing("Envoi à \(device.name)…")
         let url: URL
         let name = Self.fileName(media.title, plan: plan)
@@ -147,20 +179,24 @@ public final class CastSession: ObservableObject {
         do {
             try await renderer.load(url, mime: plan.mime, title: media.title, duration: media.format?.duration,
                                     captions: captionsURL, artwork: media.artwork, byteSeek: plan.byteSeek)
+            guard gen == generation else { return }
             try await renderer.play()
         } catch let f as UPnPFault where f.code == 714 && plan.route == .serveFile && pipeline != nil {
             // la télé refuse ce type de fichier : on le lui recoupe en MPEG-TS, ce qu'elles lisent toutes
             let audio: CastPlan.AudioAction = media.format?.audioCodec == nil ? .none : .copy
             self.plan = CastPlan(route: .convert(audio: audio, video: .copy), mime: "video/mpeg", byteSeek: false, seekable: true,
                                  reason: "la télé refuse le \(media.format?.container ?? "fichier") : recoupé en MPEG-TS")
-            await send(at: start)
+            await send(at: start, generation: gen)
             return
         } catch {
+            guard gen == generation else { return }
             fail(map(error)); return
         }
+        guard gen == generation else { return }
         // fichier servi tel quel : on demande à la télé d'aller à la position de reprise
         if plan.byteSeek, start > 1 {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard gen == generation else { return }
             try? await renderer.seek(to: start)
         }
         startedAt = Date()
@@ -201,51 +237,89 @@ public final class CastSession: ObservableObject {
         }
     }
 
+    /// Interroge la télé et le serveur ; l'affichage suit ce qu'ils disent, rien d'autre.
     func refresh() async {
-        guard let renderer, let device else { return }
+        guard let renderer, let device, let published else { return }
+        let gen = generation
+        let s: RendererStatus
         do {
-            let s = try await renderer.status()
-            failures = 0
-            if case .reconnecting = phase { phase = .buffering }
-            if let p = s.position { position = offset + p }
-            if let d = s.duration, d > 0, plan?.byteSeek == true || duration == nil { duration = plan?.byteSeek == true ? d : (duration ?? d) }
-            if let v = s.volume { volume = v }
-            if let m = s.muted { muted = m }
-            switch s.state {
-            case .playing: phase = .playing
-            case .paused: phase = .paused
-            case .transitioning: phase = .buffering
-            case .stopped, .noMedia:
-                let elapsed = Date().timeIntervalSince(startedAt)
-                if let d = duration, position > d - 15 {
-                    phase = .ended
-                    poll?.cancel()
-                } else if elapsed > fetchDeadline, !fetched {
-                    fail(.neverFetched(device.name))
-                } else if elapsed > 8, fetched, case .playing = phase {
-                    // la télé s'est arrêtée d'elle-même au milieu : arrêt sur la télé (touche Stop, Retour)
-                    phase = .ended
-                    poll?.cancel()
-                } else if elapsed > 25 {
-                    fail(.formatRefused(device.name, detail: "elle s'est arrêtée sans lire"))
-                }
-            case .unknown: break
-            }
-            if case .buffering = phase, !fetched, Date().timeIntervalSince(startedAt) > fetchDeadline {
-                fail(.neverFetched(device.name))
-            }
-            if let media { onProgress?(media, position, duration) }
+            s = try await renderer.status()
         } catch {
+            guard gen == generation else { return }
             failures += 1
-            if failures >= 3 { phase = .reconnecting }
+            if failures >= 3, isActive { phase = .reconnecting }
             if failures >= 30 { fail(.deviceUnreachable(device.name)) }
+            return
         }
+        guard gen == generation, self.published == published else { return }
+        let wasReconnecting = phase == .reconnecting
+        failures = 0
+        if let v = s.volume { volume = v }
+        if let m = s.muted { muted = m }
+
+        // la télé lit-elle encore notre vidéo ? (une autre app, une autre source, un autre téléphone l'a prise)
+        let token = published.pathComponents.dropLast().last ?? ""
+        if let uri = s.currentURI, !uri.isEmpty, !token.isEmpty, !uri.contains(token), fetched || wasReconnecting {
+            fail(.tvSwitched(device.name)); return
+        }
+
+        // ce que la télé tire vraiment
+        let t = server.traffic(for: published)
+        if let last = lastTraffic, t.bytes > last.bytes {
+            let rate = Double(t.bytes - last.bytes) / max(0.5, Date().timeIntervalSince(last.at))
+            throughput = throughput.map { $0 * 0.6 + rate * 0.4 } ?? rate
+        } else if let last = lastTraffic, Date().timeIntervalSince(last.at) > 3 {
+            throughput = 0
+        }
+        if lastTraffic == nil || t.bytes != lastTraffic?.bytes { lastTraffic = (t.bytes, Date()) }
+        let starving = plan?.byteSeek == false && fetched && (t.last.map { Date().timeIntervalSince($0) > starvedAfter } ?? true)
+
+        // la position : seulement quand la télé a une vidéo en cours (arrêtée, elle répond 0:00:00)
+        if [.playing, .paused, .transitioning].contains(s.state), let p = s.position { position = offset + p }
+        if plan?.byteSeek == true, let d = s.duration, d > 0 { duration = d }
+
+        let elapsed = Date().timeIntervalSince(startedAt)
+        switch s.state {
+        case .playing:
+            // la télé dit « lecture » mais ne tire plus rien depuis un moment (flux) : on dit ce qui est vrai
+            phase = starving ? .buffering : .playing
+        case .paused:
+            phase = .paused
+        case .transitioning:
+            phase = .buffering
+        case .stopped, .noMedia:
+            if let d = duration, d > 0, position > d - 20 {
+                finished()
+            } else if !fetched, elapsed > fetchDeadline {
+                fail(.neverFetched(device.name))
+            } else if fetched, elapsed > 4 {
+                // arrêtée sur la télé (touche Stop, Retour, veille) : on le dit, et « Reprendre » repart d'ici
+                fail(.stoppedOnTV(device.name))
+            } else if elapsed > 25 {
+                fail(.formatRefused(device.name, detail: "elle s'est arrêtée sans lire"))
+            }
+        case .unknown:
+            break
+        }
+        if case .buffering = phase, !fetched, elapsed > fetchDeadline {
+            fail(.neverFetched(device.name))
+        }
+        if let media { onProgress?(media, position, duration) }
+    }
+
+    /// Fin de la vidéo : épisode suivant enchaîné s'il y en a un, sinon « Terminé ».
+    private func finished() {
+        poll?.cancel()
+        if autoAdvance, let media, !media.isLive, let next = neighbour?(media, 1), let device {
+            Task { await start(next, on: device) }
+            return
+        }
+        phase = .ended
     }
 
     private func map(_ error: Error) -> CastError {
         let name = device?.name ?? "La télé"
         if let f = error as? UPnPFault {
-            if [714, 716, 501].contains(f.code) { return .formatRefused(name, detail: f.meaning) }
             return .formatRefused(name, detail: f.meaning)
         }
         if let e = error as? URLError {
@@ -261,61 +335,122 @@ public final class CastSession: ObservableObject {
     private func fail(_ e: CastError) {
         phase = .failed(e)
         poll?.cancel()
+        // plus rien à envoyer : la conversion ou le relais s'arrête (et la connexion IPTV se libère)
+        if let published { server.unpublish(published) }
+    }
+
+    private func say(_ text: String) {
+        notice = text
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if !Task.isCancelled { self?.notice = nil }
+        }
+    }
+
+    /// Une commande refusée par la télé est dite (jamais un bouton qui ne fait rien en silence).
+    private func command(_ what: String, _ op: () async throws -> Void) async -> Bool {
+        do { try await op(); return true } catch {
+            if let f = error as? UPnPFault { say("\(what) refusé par la télé : \(f.meaning).") }
+            else { say("\(what) : la télé ne répond pas.") }
+            return false
+        }
     }
 
     // MARK: commandes
 
     public func togglePause() async {
         guard let renderer else { return }
-        do {
-            if case .playing = phase { try await renderer.pause(); phase = .paused }
-            else { try await renderer.play(); phase = .playing }
-        } catch { fail(map(error)) }
+        switch phase {
+        case .playing, .buffering:
+            if await command("Pause", { try await renderer.pause() }) { phase = .paused }
+        case .paused:
+            if await command("Lecture", { try await renderer.play() }) { phase = .buffering }
+        case .failed, .ended:
+            await retry()
+        default:
+            break
+        }
+        await refresh()
     }
 
     /// Aller à `t` secondes : la télé avance d'elle-même (fichier servi), sinon on relance la conversion à `t`.
+    /// Des appuis rapides n'empilent ni conversions ni connexions : seule la dernière position est envoyée.
     public func seek(to t: Double) async {
-        guard let plan, plan.seekable, let renderer else { return }
+        guard let plan, plan.seekable, let renderer else {
+            if media?.isLive == true { say("Pas d'avance en direct.") }
+            return
+        }
         let target = max(0, duration.map { min(t, $0 - 2) } ?? t)
         position = target
+        seekTask?.cancel()
         if plan.byteSeek {
-            do { try await renderer.seek(to: target) } catch {
-                // certaines télés refusent l'avance à chaud : on relance à la position
-                await send(at: target)
+            seekTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled, let self else { return }
+                if !(await self.command("Avance", { try await renderer.seek(to: target) })) {
+                    // certaines télés refusent l'avance à chaud : on relance à la position
+                    await self.send(at: target)
+                }
             }
         } else {
-            await send(at: target)
+            seekTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                guard !Task.isCancelled, let self else { return }
+                await self.send(at: target)
+            }
         }
+        await seekTask?.value
     }
 
     public func skip(_ delta: Double) async { await seek(to: position + delta) }
 
     public func setVolume(_ v: Int) async {
-        volume = max(0, min(100, v))
-        try? await renderer?.setVolume(volume ?? 0)
+        let target = max(0, min(100, v))
+        volume = target
+        guard let renderer else { return }
+        _ = await command("Volume", { try await renderer.setVolume(target) })
     }
 
     public func toggleMute() async {
-        muted.toggle()
-        try? await renderer?.setMute(muted)
+        guard let renderer else { return }
+        let target = !muted
+        if await command("Son", { try await renderer.setMute(target) }) { muted = target }
     }
 
     /// Média voisin (épisode suivant : +1 ; chaîne précédente : -1).
     public func step(_ d: Int) async {
-        guard let media, let device, let next = neighbour?(media, d) else { return }
+        guard let media, let device else { return }
+        guard let next = neighbour?(media, d) else {
+            say(media.isLive ? "Pas d'autre chaîne." : d > 0 ? "Pas d'épisode suivant." : "Pas d'épisode précédent.")
+            return
+        }
         await start(next, on: device)
     }
 
-    /// Reprendre après un échec (même position).
+    /// Reprendre après un échec ou un arrêt (même position).
     public func retry() async {
         guard let media, let device else { return }
         var m = media
-        m.startAt = position
+        m.startAt = m.isLive ? 0 : position
         await start(m, on: device)
     }
 
+    /// L'adresse du Mac a changé (autre réseau, nouvelle IP) : les adresses données à la télé ne mènent plus nulle
+    /// part ; on la lui redonne, à la position actuelle.
+    public func networkChanged() async {
+        guard let device, isActive || phase == .reconnecting else { return }
+        let now = localAddress(device.host)
+        guard now != servedFrom else { return }
+        servedFrom = now
+        server.hostAddress = now ?? "127.0.0.1"
+        guard now != nil else { phase = .reconnecting; return }
+        await send(at: media?.isLive == true ? 0 : position)
+    }
+
     public func stop() async {
-        try? await renderer?.stop()
+        generation += 1
+        if let renderer { _ = try? await renderer.stop() }
         await teardown(keepDevice: false)
         phase = .idle
     }
@@ -323,11 +458,13 @@ public final class CastSession: ObservableObject {
     private func teardown(keepDevice: Bool) async {
         poll?.cancel()
         poll = nil
+        seekTask?.cancel()
         server.unpublishAll()
         published = nil
         captionsURL = nil
         plan = nil
         fetched = false
+        throughput = nil
         if !keepDevice { device = nil; media = nil; renderer = nil }
     }
 

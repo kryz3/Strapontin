@@ -29,8 +29,13 @@ static int open_input(AVFormatContext **ic, const char *url, const char *headers
     if (headers && *headers) av_dict_set(&opt, "headers", headers, 0);
     if (ua && *ua) av_dict_set(&opt, "user_agent", ua, 0);
     av_dict_set(&opt, "rw_timeout", "15000000", 0);  // 15 s sans données : échec, plutôt qu'une attente sans fin
-    if (live) {
+    if (strncmp(url, "http", 4) == 0) {
+        // coupure du fournisseur (ou longue pause de la télé) : on reprend où on en était
         av_dict_set(&opt, "reconnect", "1", 0);
+        av_dict_set(&opt, "reconnect_on_network_error", "1", 0);
+        av_dict_set(&opt, "reconnect_delay_max", "4", 0);
+    }
+    if (live) {
         av_dict_set(&opt, "reconnect_streamed", "1", 0);
         av_dict_set(&opt, "reconnect_on_network_error", "1", 0);
         av_dict_set(&opt, "reconnect_delay_max", "4", 0);

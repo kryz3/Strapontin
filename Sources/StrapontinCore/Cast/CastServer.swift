@@ -46,6 +46,22 @@ public final class CastServer: @unchecked Sendable {
     private var _allowed: String?
     public var onEvent: (@Sendable (Event) -> Void)?
     public private(set) var port: UInt16 = 0
+    /// Octets réellement envoyés par ressource, et quand pour la dernière fois : la preuve que la télé lit.
+    private var traffic: [String: (bytes: Int64, last: Date)] = [:]
+
+    func count(_ path: String, _ n: Int) {
+        lock.lock()
+        let t = traffic[path] ?? (0, Date())
+        traffic[path] = (t.bytes + Int64(n), Date())
+        lock.unlock()
+    }
+
+    /// Ce que la télé a tiré de `url` : octets, et date du dernier envoi (nil si rien encore).
+    public func traffic(for url: URL) -> (bytes: Int64, last: Date?) {
+        lock.lock(); defer { lock.unlock() }
+        guard let t = traffic[url.path] else { return (0, nil) }
+        return (t.bytes, t.last)
+    }
     /// Adresse IP du Mac sur le réseau de la télé.
     public var hostAddress: String = "127.0.0.1"
 
@@ -86,7 +102,9 @@ public final class CastServer: @unchecked Sendable {
         let safe = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))) ?? "media"
         let path = "/cast/\(token)/\(safe)"
         lock.lock(); resources[path] = r; lock.unlock()
-        return URL(string: "http://\(hostAddress):\(port)\(path)")!
+        var c = URLComponents()
+        c.scheme = "http"; c.host = hostAddress.trimmingCharacters(in: .whitespaces); c.port = Int(port); c.percentEncodedPath = path
+        return c.url ?? URL(string: "http://127.0.0.1:\(port)\(path)")!
     }
 
     /// Retire une ressource (et arrête ce qui la produit).
@@ -212,17 +230,18 @@ public final class CastServer: @unchecked Sendable {
         sendHead(c, status: status, headers: headers) { [weak self] ok in
             guard ok, req.method != "HEAD", let self else { fh.closeFile(); if req.method == "HEAD" { c.cancel() }; return }
             try? fh.seek(toOffset: UInt64(start))
-            self.pump(c, fh: fh, remaining: end - start + 1)
+            self.pump(c, fh: fh, remaining: end - start + 1, path: req.path)
         }
     }
 
-    private func pump(_ c: NWConnection, fh: FileHandle, remaining: Int64) {
+    private func pump(_ c: NWConnection, fh: FileHandle, remaining: Int64, path: String) {
         guard remaining > 0 else { fh.closeFile(); c.send(content: nil, isComplete: true, completion: .contentProcessed { _ in c.cancel() }); return }
         let chunk = fh.readData(ofLength: Int(min(remaining, 256 * 1024)))
         guard !chunk.isEmpty else { fh.closeFile(); c.cancel(); return }
         c.send(content: chunk, completion: .contentProcessed { [weak self] e in
             if e != nil { fh.closeFile(); c.cancel(); return }
-            self?.pump(c, fh: fh, remaining: remaining - Int64(chunk.count))
+            self?.count(path, chunk.count)
+            self?.pump(c, fh: fh, remaining: remaining - Int64(chunk.count), path: path)
         })
     }
 
@@ -242,7 +261,7 @@ public final class CastServer: @unchecked Sendable {
         }
         sendHead(c, status: "200 OK", headers: headers) { [weak self] ok in
             guard ok, let self else { c.cancel(); return }
-            let sink = ConnectionSink(c)
+            let sink = ConnectionSink(c) { [weak self] n in self?.count(req.path, n) }
             let path = req.path
             let task = Task {
                 do { try await produce(sink, req) } catch {}
@@ -296,13 +315,14 @@ public final class CastServer: @unchecked Sendable {
 
 private struct ConnectionSink: StreamSink, @unchecked Sendable {
     let c: NWConnection
-    init(_ c: NWConnection) { self.c = c }
+    let sent: (Int) -> Void
+    init(_ c: NWConnection, sent: @escaping (Int) -> Void) { self.c = c; self.sent = sent }
     struct Closed: Error {}
     func write(_ data: Data) async throws {
         try Task.checkCancellation()
         try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in
             c.send(content: data, completion: .contentProcessed { e in
-                if e != nil { k.resume(throwing: Closed()) } else { k.resume() }
+                if e != nil { k.resume(throwing: Closed()) } else { sent(data.count); k.resume() }
             })
         }
     }

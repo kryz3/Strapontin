@@ -207,6 +207,10 @@ public enum CastError: LocalizedError, Equatable, Sendable {
     case neverFetched(String)
     case localNetworkDenied
     case connectionLost(String)
+    /// La télé lit autre chose (sa propre télécommande, une autre app, un autre téléphone).
+    case tvSwitched(String)
+    /// La lecture s'est arrêtée sur la télé (touche Stop, Retour, mise en veille).
+    case stoppedOnTV(String)
     case sourceFailed(String)
     case conversionUnsupported(String)
     case notSupported(String)
@@ -229,6 +233,10 @@ public enum CastError: LocalizedError, Equatable, Sendable {
             return "macOS bloque l'accès au réseau local : autorise Strapontin dans Réglages Système › Confidentialité et sécurité › Réseau local."
         case .connectionLost(let n):
             return "Connexion perdue avec \(n). Nouvel essai en cours…"
+        case .tvSwitched(let n):
+            return "\(n) lit autre chose maintenant (sa télécommande, une autre app). « Reprendre » renvoie la vidéo où elle en était."
+        case .stoppedOnTV(let n):
+            return "La lecture s'est arrêtée sur \(n) (touche Stop, Retour, ou mise en veille). « Reprendre » repart d'ici."
         case .sourceFailed(let why):
             return "La vidéo ne se lit pas sur le Mac : \(why)."
         case .conversionUnsupported(let what):

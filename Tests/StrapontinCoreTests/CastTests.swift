@@ -239,20 +239,34 @@ final class Box<T>: @unchecked Sendable {
     var value: T? { lock.lock(); defer { lock.unlock() }; return v }
 }
 
-/// Une conversion factice : écrit du MPEG-TS bidon, et note où elle a démarré.
+/// Une conversion factice : écrit du MPEG-TS bidon (sans fin si `endless`), et note où elle a démarré
+/// et combien tournent à la fois.
 final class StubPipeline: MediaPipeline, @unchecked Sendable {
+    let endless: Bool
+    init(endless: Bool = false) { self.endless = endless }
     private let lock = NSLock()
     private var _starts: [Double] = []
-    var starts: [Double] { lock.lock(); defer { lock.unlock() }; return _starts }
+    private var _running = 0
+    private var _maxRunning = 0
     private var _probes = 0
+    var starts: [Double] { lock.lock(); defer { lock.unlock() }; return _starts }
+    var running: Int { lock.lock(); defer { lock.unlock() }; return _running }
+    var maxRunning: Int { lock.lock(); defer { lock.unlock() }; return _maxRunning }
     var probes: Int { lock.lock(); defer { lock.unlock() }; return _probes }
     func probe(_ source: CastMedia.Source, audioIndex: Int?) async throws -> MediaFormat {
         lock.lock(); _probes += 1; lock.unlock()
         return MediaFormat(container: "matroska", videoCodec: "h264", audioCodec: "dts")
     }
     func convert(_ source: CastMedia.Source, start: Double, audio: CastPlan.AudioAction, audioIndex: Int?, into sink: StreamSink) async throws {
-        lock.lock(); _starts.append(start); lock.unlock()
-        var packet = Data(repeating: 0xFF, count: 188); packet[0] = 0x47
-        for _ in 0..<2000 { try await sink.write(packet) }
+        lock.lock(); _starts.append(start); _running += 1; _maxRunning = max(_maxRunning, _running); lock.unlock()
+        defer { lock.lock(); _running -= 1; lock.unlock() }
+        var packet = Data(repeating: 0xFF, count: 188 * 64); packet[0] = 0x47
+        var n = 0
+        while endless || n < 40 {
+            try Task.checkCancellation()
+            try await sink.write(packet)
+            n += 1
+            if endless { try await Task.sleep(nanoseconds: 5_000_000) }
+        }
     }
 }

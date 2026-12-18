@@ -12,6 +12,19 @@ final class FakeSamsungTV: @unchecked Sendable {
     var accepted = ["video/x-matroska", "video/mp4", "video/mpeg", "video/mp2t", "video/vnd.dlna.mpeg-tts", "video/avi"]
     /// Ne vient pas chercher la vidéo (télé derrière un pare-feu…).
     var neverFetch = false
+    /// Arrête de lire le flux tout en disant « lecture » (réseau saturé, télé bloquée).
+    var stall = false
+    /// Durée annoncée (GetPositionInfo).
+    var trackDuration: Double = 20
+
+    // ce qu'on fait sur la télé elle-même, sans l'app
+    func externalPause() { let p = position; lock.lock(); basePos = p; state = "PAUSED_PLAYBACK"; lock.unlock() }
+    func externalStop() { lock.lock(); state = "STOPPED"; basePos = 0; lock.unlock() }
+    func switchSource() { lock.lock(); currentURI = "http://192.168.1.50:9000/autre-app/video.mp4"; state = "PLAYING"; basePos = 0; playStart = Date(); lock.unlock() }
+    func jump(to t: Double) { lock.lock(); basePos = t; playStart = Date(); lock.unlock() }
+    /// Arrivée à la fin : la télé s'arrête d'elle-même, en ayant dit la dernière position.
+    func reachEnd() { lock.lock(); basePos = trackDuration; state = "STOPPED"; lock.unlock() }
+    private(set) var readers = 0
 
     private(set) var httpPort: UInt16 = 0
     private(set) var ssdpPort: UInt16 = 0
@@ -159,7 +172,7 @@ final class FakeSamsungTV: @unchecked Sendable {
         case "GetTransportInfo":
             ok("<CurrentTransportState>\(state)</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>")
         case "GetPositionInfo":
-            ok("<Track>1</Track><TrackDuration>0:00:20</TrackDuration><TrackURI>\(DIDL.escape(currentURI ?? ""))</TrackURI><RelTime>\(DIDL.clock(position))</RelTime><AbsTime>NOT_IMPLEMENTED</AbsTime>")
+            ok("<Track>1</Track><TrackDuration>\(DIDL.clock(trackDuration))</TrackDuration><TrackURI>\(DIDL.escape(currentURI ?? ""))</TrackURI><RelTime>\(DIDL.clock(position))</RelTime><AbsTime>NOT_IMPLEMENTED</AbsTime>")
         case "GetVolume": ok("<CurrentVolume>\(volume)</CurrentVolume>")
         case "SetVolume": volume = Int(arg("DesiredVolume") ?? "") ?? volume; ok()
         case "GetMute": ok("<CurrentMute>\(muted ? 1 : 0)</CurrentMute>")
@@ -183,10 +196,23 @@ final class FakeSamsungTV: @unchecked Sendable {
             get.setValue("1", forHTTPHeaderField: "getcontentFeatures.dlna.org")
             guard let (bytes, r) = try? await URLSession.shared.bytes(for: get), let h = r as? HTTPURLResponse else { done(false); return }
             var n = 0
-            var first: UInt8?
-            for try await b in bytes { if first == nil { first = b }; n += 1; if n >= 256 * 1024 { break } }
-            record("GET", h, n)
-            done(h.statusCode < 400 && n > 0)
+            var reported = false
+            lock.lock(); readers += 1; lock.unlock()
+            defer { lock.lock(); readers -= 1; lock.unlock() }
+            // lit comme une télé : en continu, tant que c'est notre vidéo qu'elle joue
+            do {
+                for try await _ in bytes {
+                    n += 1
+                    if n == 64 * 1024, !reported { record("GET", h, n); reported = true; done(h.statusCode < 400) }
+                    if n % 65536 == 0 {
+                        lock.lock(); let mine = currentURI == uri, stalled = stall, stopped = state == "STOPPED"; lock.unlock()
+                        if !mine || stopped { break }
+                        while stall { try await Task.sleep(nanoseconds: 100_000_000); lock.lock(); let st = stall; lock.unlock(); if !st { break }; _ = stalled }
+                        try await Task.sleep(nanoseconds: 2_000_000)
+                    }
+                }
+            } catch {}
+            if !reported { record("GET", h, n); done(h.statusCode < 400 && n > 0) }
         }
     }
 
