@@ -320,6 +320,7 @@ final class CastController: ObservableObject {
 
     /// Quitter pendant que la télé lit : on prévient, et si on quitte, la télé est arrêtée proprement (position gardée).
     func shouldQuit() -> NSApplication.TerminateReply {
+        if EssaiHarness.enabled { print("ESSAI quitter : séance \(session.phase)"); fflush(stdout) }
         guard session.isActive, let d = session.device else { return .terminateNow }
         let a = NSAlert()
         a.messageText = "\(d.name) lit « \(session.media?.title ?? "une vidéo") » envoyée par le Mac."
@@ -331,13 +332,17 @@ final class CastController: ObservableObject {
             lastSave = .distantPast
             saveProgress(session.position, dur)
         }
-        Task {
-            await session.stop()
-            NSApp.reply(toApplicationShouldTerminate: true)
+        // l'ordre « Stop » part tout de suite, sur un fil à part (AppKit, en attente de la réponse, ne fait plus tourner
+        // la boucle principale normalement) ; on attend 3 s au plus, puis on quitte quoi qu'il arrive
+        let renderer = session.currentRenderer
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            try? await renderer?.stop()
+            done.signal()
         }
-        // la télé ne répond pas : on quitte quand même au bout de 3 s
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { NSApp.reply(toApplicationShouldTerminate: true) }
-        return .terminateLater
+        _ = done.wait(timeout: .now() + 3)
+        if EssaiHarness.enabled { print("ESSAI quitter : télé arrêtée"); fflush(stdout) }
+        return .terminateNow
     }
 
     // MARK: fenêtre de la télécommande

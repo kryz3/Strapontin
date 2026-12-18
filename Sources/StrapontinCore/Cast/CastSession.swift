@@ -475,6 +475,9 @@ public final class CastSession: ObservableObject {
         if !keepDevice { device = nil; media = nil; renderer = nil }
     }
 
+    /// Le pilote de la télé en cours (pour l'arrêter en quittant l'app, hors de la boucle principale).
+    public var currentRenderer: CastRenderer? { renderer }
+
     /// La position affichée peut-elle être changée ? (pas en direct)
     public var canSeek: Bool { plan?.seekable ?? false }
 }
