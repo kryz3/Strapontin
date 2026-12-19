@@ -29,16 +29,18 @@ public struct AirPlayDiscoverer: CastDiscoverer {
         guard maker.lowercased().contains("samsung") || maker.lowercased().contains("lg") || maker.lowercased().contains("sony")
                 || maker.lowercased().contains("philips") || maker.lowercased().contains("panasonic") || maker.lowercased().contains("hisense"),
               let mac = a.txt["deviceid"], mac.count == 17 else { return nil }
+        // l'identifiant AirPlay ressemble à une adresse MAC mais n'en est pas une (constaté sur une Samsung Q80C :
+        // « deviceid » ≠ adresse de la carte réseau) : il ne sert pas à l'allumage. La vraie adresse vient de l'API Samsung
+        // (wifiMac) quand la télé est allumée, et est retenue pour la fois suivante.
         var d = CastDevice(id: "airplay:" + mac.lowercased(), name: a.name, manufacturer: maker, model: model.isEmpty ? nil : model,
-                           host: a.host ?? "", mac: mac)
+                           host: a.host ?? "", mac: nil)
         d.standby = true
-        d.capabilities.wake = true
         if maker.lowercased().contains("samsung") {
             d.samsung = SamsungEndpoint()
             d.capabilities = .samsung(year: Self.year(airPlayModel: model))
-            d.capabilities.wake = true
             d.capabilities.remoteKeys = true
         }
+        d.capabilities.wake = false
         return d
     }
 

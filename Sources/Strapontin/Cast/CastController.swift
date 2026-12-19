@@ -79,7 +79,10 @@ final class CastController: ObservableObject {
         var found = box.all
         // ce que l'API Samsung dit en plus (adresse MAC pour l'allumage)
         for (i, d) in found.enumerated() where d.isSamsung && d.mac == nil {
-            if let info = await SamsungRemote.info(host: d.host) { found[i].mac = info.mac }
+            if let info = await SamsungRemote.info(host: d.host), let mac = info.mac {
+                found[i].mac = mac
+                found[i].capabilities.wake = true
+            }
         }
         // les télés déjà connues restent proposées (éteintes : on peut tenter de les allumer)
         for old in devices where !found.contains(where: { $0.id == old.id || (!$0.host.isEmpty && $0.host == old.host) || ($0.mac != nil && $0.mac == old.mac) }) && old.mac != nil {

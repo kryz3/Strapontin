@@ -27,9 +27,11 @@ struct CastPicker: View {
                     }
                     Spacer()
                     if d.standby {
-                        Text("en veille").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text(d.mac == nil ? "en veille : allume-la à sa télécommande" : "en veille")
+                            .font(.system(size: 11)).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
                     }
                     Button(d.standby ? "Allumer et envoyer" : "Envoyer") { choose(d) }
+                        .disabled(d.standby && d.mac == nil)
                         .buttonStyle(.borderedProminent).controlSize(.small)
                         .help(d.standby ? "La télé est allumée à distance, puis la vidéo lui est envoyée" : "Envoyer à cette télé")
                 }

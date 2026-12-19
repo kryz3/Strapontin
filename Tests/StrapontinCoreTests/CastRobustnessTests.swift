@@ -287,8 +287,9 @@ final class AirPlayDiscoveryTests: XCTestCase {
         let a = AirPlayDiscoverer.Announce(name: "55\" QLED", txt: ["manufacturer": "Samsung", "model": "QCQ80", "deviceid": "B8:B4:09:71:A2:25"], host: "192.168.0.66")
         let d = try XCTUnwrap(AirPlayDiscoverer.device(from: a))
         XCTAssertTrue(d.standby)
-        XCTAssertEqual(d.mac, "B8:B4:09:71:A2:25")
-        XCTAssertTrue(d.capabilities.wake)
+        // l'identifiant AirPlay n'est pas l'adresse de la carte réseau : pas d'allumage tant qu'on ne la connaît pas
+        XCTAssertNil(d.mac)
+        XCTAssertFalse(d.capabilities.wake)
         XCTAssertTrue(d.capabilities.videoCodecs.contains("av1"), "2023 : AV1 lu")
         // un Mac qui s'annonce en AirPlay n'est pas une télé
         XCTAssertNil(AirPlayDiscoverer.device(from: .init(name: "MacBook", txt: ["model": "Mac15,3", "deviceid": "AA:BB:CC:DD:EE:FF"], host: nil)))
@@ -299,7 +300,7 @@ final class AirPlayDiscoveryTests: XCTestCase {
         XCTAssertFalse(m.standby)
         XCTAssertEqual(m.id, "uuid:tv")
         XCTAssertEqual(m.name, "55\" QLED")
-        XCTAssertEqual(m.mac, "B8:B4:09:71:A2:25")
+        XCTAssertNil(m.mac, "connue seulement par l'API Samsung (wifiMac), télé allumée")
     }
 
     /// En vrai, lecture seule des annonces Bonjour : STRAPONTIN_LIVE=1 swift test --filter AirPlayDiscoveryTests
