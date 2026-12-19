@@ -120,7 +120,7 @@ final class EssaiHarness: ObservableObject {
             Task {
                 await CastController.shared.scan()
                 let c = CastController.shared
-                print("ESSAI cast télés", c.devices.map { "\($0.name) [\($0.model ?? "?")] samsung=\($0.isSamsung) hls=\($0.capabilities.acceptsHLS)" },
+                print("ESSAI cast télés", c.devices.map { "\($0.name) [\($0.model ?? "?")] \($0.host) veille=\($0.standby) dlna=\($0.dlna != nil) samsung=\($0.isSamsung) hls=\($0.capabilities.acceptsHLS) types=\($0.capabilities.mimeTypes.sorted().joined(separator: ","))" },
                       "problème:", c.scanProblem ?? "-"); fflush(stdout)
             }
         case "lecteur-fichier":   // lecteur-fichier:<chemin> : lit un fichier dans le lecteur
@@ -138,6 +138,14 @@ final class EssaiHarness: ObservableObject {
                 CastController.shared.playOnTV(d) { PlayerController.play([PlayItem(path: arg, title: (arg as NSString).lastPathComponent, start: 0)]) }
             }
         case "quitter": NSApp.terminate(nil)
+        case "cast-vers":   // cast-vers:<IP de la télé>|<chemin> : seulement cette télé-là, jamais une autre
+            let p = arg.split(separator: "|", maxSplits: 1).map(String.init)
+            guard p.count == 2 else { return }
+            if let d = CastController.shared.devices.first(where: { $0.host == p[0] && !$0.standby && $0.dlna != nil }) {
+                CastController.shared.playOnTV(d) { PlayerController.play([PlayItem(path: p[1], title: (p[1] as NSString).lastPathComponent, start: 0)]) }
+            } else { print("ESSAI cast : télé \(p[0]) introuvable ou en veille"); fflush(stdout) }
+        case "touche":   // touche:KEY_VOLUP : la télécommande Samsung de la télé en cours
+            if let k = RemoteKey(rawValue: arg) { CastController.shared.press(k) }
         case "cast-etat":
             let s = CastController.shared.session
             print("ESSAI cast état", s.phase, "pos", Int(s.position), "durée", s.duration.map { Int($0) } ?? -1, "vol", s.volume ?? -1,
