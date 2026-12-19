@@ -569,7 +569,7 @@ struct ProblemNote: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: blocking ? "exclamationmark.triangle.fill" : "exclamationmark.circle")
                     .foregroundStyle(blocking ? Color.orange : .secondary)
-                Text(summary).foregroundStyle(blocking ? Color.orange : .secondary)
+                Text(summary).foregroundStyle(blocking ? Color.primary : .secondary)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 if details != nil {
                     Button(open ? "Masquer" : "Détails") { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } }

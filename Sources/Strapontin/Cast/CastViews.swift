@@ -21,19 +21,25 @@ struct CastPicker: View {
             ForEach(cast.devices) { d in
                 HStack(spacing: 10) {
                     Image(systemName: "tv").font(.system(size: 18)).frame(width: 26)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(d.name).font(.system(size: 13, weight: .medium))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(d.name).font(.system(size: 13, weight: .medium)).fixedSize(horizontal: false, vertical: true)
                         Text([d.manufacturer, d.model].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 11)).foregroundStyle(.secondary)
+                        // l'état, dit d'après ce qu'on a vraiment mesuré
+                        HStack(spacing: 4) {
+                            Circle().fill(d.standby ? Color.gray : Color.green).frame(width: 7, height: 7)
+                            Text(d.standby ? (d.mac == nil ? "ne répond pas : éteinte, ou pas sur ce wifi" : "ne répond pas : allumage à distance possible")
+                                           : "allumée, prête")
+                                .font(.system(size: 11)).foregroundStyle(.primary)
+                        }
                     }
-                    Spacer()
-                    if d.standby {
-                        Text(d.mac == nil ? "en veille : allume-la à sa télécommande" : "en veille")
-                            .font(.system(size: 11)).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                    Spacer(minLength: 8)
+                    if !d.standby {
+                        Button("Envoyer") { choose(d) }
+                            .buttonStyle(.borderedProminent).controlSize(.regular).fixedSize()
+                    } else if d.mac != nil {
+                        Button("Allumer et envoyer") { choose(d) }.controlSize(.regular).fixedSize()
+                            .help("La télé est allumée par le réseau, puis la vidéo lui est envoyée")
                     }
-                    Button(d.standby ? "Allumer et envoyer" : "Envoyer") { choose(d) }
-                        .disabled(d.standby && d.mac == nil)
-                        .buttonStyle(.borderedProminent).controlSize(.small)
-                        .help(d.standby ? "La télé est allumée à distance, puis la vidéo lui est envoyée" : "Envoyer à cette télé")
                 }
                 .padding(.vertical, 2)
             }
@@ -41,14 +47,14 @@ struct CastPicker: View {
                 Label("Allumage de \(w)…", systemImage: "power").font(.system(size: 12)).foregroundStyle(.secondary)
             }
             if let p = cast.scanProblem {
-                Label(p, systemImage: "exclamationmark.triangle.fill").font(.system(size: 12)).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                Label { Text(p).foregroundStyle(.primary) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                    .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
             }
             Text("Télés compatibles DLNA (Samsung, LG, Sony, Philips…) sur le même wifi que le Mac.")
                 .font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 430)
         .task { if cast.devices.isEmpty { await cast.scan() } }
     }
 }
@@ -136,7 +142,9 @@ struct CastRemoteView: View {
     @ViewBuilder private var status: some View {
         if case .failed(let e) = session.phase {
             VStack(alignment: .leading, spacing: 8) {
-                Label(e.localizedDescription, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Label { Text(e.localizedDescription).foregroundStyle(.primary) } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
                     .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 HStack {
                     Button("Réessayer") { Task { await session.retry() } }.buttonStyle(.borderedProminent)
@@ -157,10 +165,10 @@ struct CastRemoteView: View {
         switch cast.remoteState {
         case .waitingApproval:
             Label("Réponds « Autoriser » sur l'écran de la télé pour utiliser ses touches.", systemImage: "hand.raised.fill")
-                .font(.system(size: 12)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 12)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
         case .denied:
             Text(CastError.authorizationDenied(session.device?.name ?? "La télé").localizedDescription)
-                .font(.system(size: 12)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 12)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
         default: EmptyView()
         }
     }

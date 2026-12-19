@@ -96,7 +96,7 @@ final class CastController: ObservableObject {
         remember()
         if !box.all.contains(where: { !$0.standby }) {
             scanProblem = devices.isEmpty ? CastError.noDeviceFound.localizedDescription
-                : "Aucune télé n'a répondu. Si elle est en veille, essaie « Allumer »."
+                : "Aucune télé n'a répondu sur le réseau. Allume-la (elle doit être sur le même wifi que le Mac), puis ↻."
         }
         scanning = false
     }
