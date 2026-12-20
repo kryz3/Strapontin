@@ -126,6 +126,34 @@ final class CastRobustnessTests: XCTestCase {
         XCTAssertFalse({ if case .failed = s.phase { return true }; return false }())
     }
 
+    /// 20/12, 11:16:25 : « Play → 500 (701) » juste après un changement de vidéo affichait « refuse cette vidéo ».
+    /// « Pas maintenant » doit être réessayé, jamais pris pour un refus.
+    func testNotNowOnPlayIsRetriedNotAFailure() async throws {
+        tv.busyAfterLoad = 2.5
+        let s = CastSession(pipeline: nil)
+        await s.start(try movie("occupee.mkv"), on: try await device())
+        try await wait(s, "lecture malgré « pas maintenant »", timeout: 10) { $0.phase == .playing }
+        XCTAssertGreaterThanOrEqual(tv.actions.filter { $0 == "Play" }.count, 2)
+    }
+
+    /// 20/12, 11:16:23 : « Seek → 500 » ; l'app relançait le même fichier, et la télé disait « pas maintenant ».
+    /// Maintenant : la vidéo est arrêtée, puis renvoyée recoupée en MPEG-TS à partir de la bonne position.
+    func testRefusedSeekSendsTheVideoFromThePositionInstead() async throws {
+        tv.refusesSeek = true
+        tv.busyAfterLoad = 1.5
+        tv.trackDuration = 2840
+        let pipe = StubPipeline(endless: true)
+        let s = CastSession(pipeline: pipe)
+        await s.start(try movie("mobland.mkv", audio: "eac3", duration: 2840), on: try await device())
+        try await wait(s, "lecture du fichier") { $0.phase == .playing && $0.plan?.route == .serveFile }
+        await s.seek(to: 449)
+        try await wait(s, "lecture à 7:29 par le Mac", timeout: 15) { $0.phase == .playing && $0.plan?.isConverted == true }
+        XCTAssertEqual(pipe.starts.last ?? 0, 449, accuracy: 1)
+        XCTAssertTrue(tv.actions.contains("Stop"), "arrêtée avant d'envoyer la suite")
+        XCTAssertGreaterThanOrEqual(s.position, 449)
+        await s.stop()
+    }
+
     // MARK: transmission et contrôles
 
     func testRapidSeeksDoNotStackConversions() async throws {

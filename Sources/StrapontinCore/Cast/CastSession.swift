@@ -171,6 +171,17 @@ public final class CastSession: ObservableObject {
         let gen = gen ?? generation
         guard gen == generation, let media, let plan, let device, let renderer else { return }
         poll?.cancel()
+        // la télé lit déjà une vidéo à nous : on l'arrête d'abord, et on attend qu'elle le soit (sinon le nouvel ordre
+        // arrive pendant qu'elle change de vidéo, et elle répond « pas maintenant »)
+        if published != nil, sawPlaying || lastState == .transitioning || lastState == .paused {
+            note("arrêt de la vidéo en cours avant d'envoyer la suivante")
+            _ = try? await renderer.stop()
+            for _ in 0..<10 {
+                if let st = try? await renderer.status(), st.state == .stopped || st.state == .noMedia { break }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            guard gen == generation else { return }
+        }
         if let published { server.unpublish(published) }   // arrête aussi la conversion ou le relais d'avant
         fetched = false
         lastTraffic = nil
@@ -199,11 +210,12 @@ public final class CastSession: ObservableObject {
             offset = from
         }
         published = url
+        note("envoi à \(device.name) (\(device.host)) : \(plan.reason), \(plan.mime)\(start > 1 ? ", à \(Int(start)) s" : "")")
         do {
             try await renderer.load(url, mime: plan.mime, title: media.title, duration: media.format?.duration,
                                     captions: captionsURL, artwork: media.artwork, byteSeek: plan.byteSeek)
             guard gen == generation else { return }
-            try await renderer.play()
+            try await Self.whenReady { try await renderer.play() }
         } catch let f as UPnPFault where f.code == 714 && plan.route == .serveFile && pipeline != nil {
             // la télé refuse ce type de fichier : on le lui recoupe en MPEG-TS, ce qu'elles lisent toutes
             let audio: CastPlan.AudioAction = media.format?.audioCodec == nil ? .none : .copy
@@ -216,15 +228,27 @@ public final class CastSession: ObservableObject {
             fail(map(error)); return
         }
         guard gen == generation else { return }
-        // fichier servi tel quel : la position de reprise est demandée quand la télé lit vraiment
-        pendingSeek = plan.byteSeek && start > 1 ? start : nil
+        // fichier servi tel quel : la position de reprise est demandée quand la télé lit vraiment (pas pour quelques secondes)
+        pendingSeek = plan.byteSeek && start > 30 ? start : nil
         sawPlaying = false
         lastState = nil
-        note("envoi à \(device.name) (\(device.host)) : \(plan.reason), \(plan.mime)\(start > 1 ? ", reprise à \(Int(start)) s" : "")")
         startedAt = Date()
         failures = 0
         phase = .buffering
         startPolling()
+    }
+
+    /// Un ordre que la télé refuse « pas maintenant » (UPnP 701 : elle change de vidéo, elle charge) est réessayé
+    /// pendant quelques secondes au lieu d'être pris pour un refus.
+    static func whenReady(tries: Int = 10, _ op: () async throws -> Void) async throws {
+        var n = 0
+        while true {
+            do { try await op(); return } catch let f as UPnPFault where f.code == 701 && n < tries {
+                n += 1
+                CastSession.log?("la télé répond « pas maintenant » (701) : nouvel essai dans 1 s")
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
     }
 
     static func fileName(_ title: String, plan: CastPlan) -> String {
@@ -315,7 +339,9 @@ public final class CastSession: ObservableObject {
                     pendingSeek = nil
                     note("reprise : avance à \(Int(t)) s")
                     graceUntil = Date().addingTimeInterval(12)
-                    try? await renderer.seek(to: t)
+                    do { try await Self.whenReady { try await renderer.seek(to: t) } } catch {
+                        await seekRefused(at: t)
+                    }
                 }
             }
         case .paused:
@@ -378,6 +404,7 @@ public final class CastSession: ObservableObject {
     private func map(_ error: Error) -> CastError {
         let name = device?.name ?? "La télé"
         if let f = error as? UPnPFault {
+            if f.code == 701 { return .connectionLost(name) }   // « pas maintenant » répété : pas un refus de la vidéo
             return .formatRefused(name, detail: f.meaning)
         }
         if let e = error as? URLError {
@@ -449,9 +476,8 @@ public final class CastSession: ObservableObject {
                 guard !Task.isCancelled, let self else { return }
                 self.graceUntil = Date().addingTimeInterval(12)
                 self.note("avance à \(Int(target)) s")
-                if !(await self.command("Avance", { try await renderer.seek(to: target) })) {
-                    // certaines télés refusent l'avance à chaud : on relance à la position
-                    await self.send(at: target)
+                do { try await Self.whenReady { try await renderer.seek(to: target) } } catch {
+                    await self.seekRefused(at: target)
                 }
             }
         } else {
@@ -464,13 +490,33 @@ public final class CastSession: ObservableObject {
         await seekTask?.value
     }
 
+    /// La télé refuse d'avancer dans le fichier (certaines Samsung, selon le fichier) : on le lui renvoie recoupé en
+    /// MPEG-TS à partir de la bonne position (image et son recopiés), ce qui marche partout.
+    private func seekRefused(at target: Double) async {
+        guard let plan, pipeline != nil, case .serveFile = plan.route else { return }
+        note("la télé refuse l'avance dans ce fichier : envoi recoupé en MPEG-TS à partir de \(Int(target)) s")
+        let audio: CastPlan.AudioAction = media?.format?.audioCodec == nil ? .none : .copy
+        self.plan = CastPlan(route: .convert(audio: audio, video: .copy), mime: "video/mpeg", byteSeek: false, seekable: true,
+                             reason: "avance faite par le Mac (la télé ne sait pas avancer dans ce fichier)")
+        await send(at: target)
+    }
+
     public func skip(_ delta: Double) async { await seek(to: position + delta) }
 
+    private var volumeTask: Task<Void, Never>?
+
+    /// Le curseur peut appeler très souvent : seule la dernière valeur part, au plus tous les 300 ms.
     public func setVolume(_ v: Int) async {
         let target = max(0, min(100, v))
         volume = target
         guard let renderer else { return }
-        _ = await command("Volume", { try await renderer.setVolume(target) })
+        volumeTask?.cancel()
+        volumeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self else { return }
+            _ = await self.command("Volume", { try await renderer.setVolume(target) })
+        }
+        await volumeTask?.value
     }
 
     public func toggleMute() async {

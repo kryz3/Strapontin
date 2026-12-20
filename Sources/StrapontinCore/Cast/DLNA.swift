@@ -308,12 +308,25 @@ public struct DLNAControl: CastRenderer {
         req.setValue("\"\(service)#\(action)\"", forHTTPHeaderField: "SOAPACTION")
         req.setValue("Strapontin/1 UPnP/1.0 DLNADOC/1.50", forHTTPHeaderField: "User-Agent")
         req.httpBody = Data(env.utf8)
-        let (data, resp) = try await session.data(for: req)
+        // les ordres qui changent l'état (avance, nouvelle vidéo, lecture) : une Samsung peut mettre plus de 6 s à répondre
+        if !action.hasPrefix("Get") { req.timeoutInterval = 20 }
+        let t0 = Date()
+        if !action.hasPrefix("Get") { CastSession.log?("ordre \(action)\(args.first { $0.0 == "Target" }.map { " \($0.1)" } ?? "")…") }
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await session.data(for: req) } catch {
+            if !action.hasPrefix("Get") { CastSession.log?("ordre \(action) : pas de réponse (\(NetworkReason.describe(error)))") }
+            throw error
+        }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let tree = XMLTree.parse(data)
-        if !action.hasPrefix("Get") || code >= 400 { CastSession.log?("ordre \(action) → HTTP \(code)") }
-        if code >= 400 || tree?.descendants("Fault").isEmpty == false {
-            let err = tree?.descendants("UPnPError").first
+        let err = tree?.descendants("UPnPError").first
+        let fault = code >= 400 || tree?.descendants("Fault").isEmpty == false
+        if !action.hasPrefix("Get") || fault {
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            let detail = fault ? " (UPnP \(err?.child("errorCode")?.text ?? "?") \(err?.child("errorDescription")?.text ?? ""))" : ""
+            CastSession.log?("ordre \(action) → HTTP \(code) en \(ms) ms\(detail)")
+        }
+        if fault {
             throw UPnPFault(code: err?.child("errorCode")?.text.flatMap(Int.init) ?? code,
                             description: err?.child("errorDescription")?.text ?? "")
         }

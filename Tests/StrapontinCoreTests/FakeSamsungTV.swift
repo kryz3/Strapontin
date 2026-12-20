@@ -18,6 +18,11 @@ final class FakeSamsungTV: @unchecked Sendable {
     var loadingStopped: TimeInterval = 0
     /// Comme une Samsung : une avance la met « arrêtée » ; il faut un nouvel ordre « lecture ».
     var stopsOnSeek = false
+    /// Comme la CU7105 (20/12) : « pas maintenant » (701) sur Play pendant ce temps après un changement de vidéo.
+    var busyAfterLoad: TimeInterval = 0
+    private var busyUntil: Date?
+    /// Comme la CU7105 : refuse l'avance dans ce fichier (erreur 710).
+    var refusesSeek = false
     private var loadUntil: Date?
     /// Durée annoncée (GetPositionInfo).
     var trackDuration: Double = 20
@@ -147,10 +152,13 @@ final class FakeSamsungTV: @unchecked Sendable {
             guard let r = meta.range(of: "protocolInfo=\"http-get:*:"),
                   let mime = meta[r.upperBound...].split(separator: ":").first.map(String.init),
                   accepted.contains(mime) else { fault(714, "Illegal MIME-type"); return }
-            lock.lock(); currentURI = arg("CurrentURI"); currentMeta = meta; state = "STOPPED"; basePos = 0; lock.unlock()
+            lock.lock(); currentURI = arg("CurrentURI"); currentMeta = meta; state = "STOPPED"; basePos = 0
+            if busyAfterLoad > 0 { busyUntil = Date().addingTimeInterval(busyAfterLoad) }
+            lock.unlock()
             ok()
         case "Play":
             guard let uri = currentURI else { fault(701, "Transition not available"); return }
+            if let b = busyUntil, Date() < b { fault(701, "Transition not available"); return }
             if stopsOnSeek, state == "STOPPED", playStart != nil, loadUntil == nil, basePos > 0 {
                 lock.lock(); state = "PLAYING"; playStart = Date(); lock.unlock(); ok(); return
             }
@@ -184,7 +192,7 @@ final class FakeSamsungTV: @unchecked Sendable {
             ok()
         case "Seek":
             // pas d'avance sur une ressource qui ne l'annonce pas (DLNA.ORG_OP=01)
-            guard currentMeta?.contains("DLNA.ORG_OP=01") == true else { fault(710, "Seek mode not supported"); return }
+            guard currentMeta?.contains("DLNA.ORG_OP=01") == true, !refusesSeek else { fault(710, "Seek mode not supported"); return }
             let t = arg("Target").flatMap(DIDL.seconds) ?? 0
             lock.lock(); basePos = t; playStart = Date(); if stopsOnSeek { state = "STOPPED" }; lock.unlock()
             ok()
