@@ -26,8 +26,14 @@ struct CastPicker: View {
                         Text([d.manufacturer, d.model].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 11)).foregroundStyle(.secondary)
                         // l'état, dit d'après ce qu'on a vraiment mesuré
                         HStack(spacing: 4) {
-                            Circle().fill(d.standby ? Color.gray : Color.green).frame(width: 7, height: 7)
-                            Text(d.standby ? (d.mac == nil ? "ne répond pas : éteinte, ou pas sur ce wifi" : "ne répond pas : allumage à distance possible")
+                            let checking = cast.scanning && !cast.confirmed.contains(d.id)
+                            if checking || (d.standby && cast.awaiting.contains(d.id)) {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Circle().fill(d.standby ? Color.gray : Color.green).frame(width: 7, height: 7)
+                            }
+                            Text(checking ? "vérification…" : d.standby ? (cast.awaiting.contains(d.id) ? "vue sur le réseau, pas encore prête : nouvel essai toutes les 5 s"
+                                              : d.mac == nil ? "ne répond pas : éteinte, ou pas sur ce wifi" : "ne répond pas : allumage à distance possible")
                                            : "allumée, prête")
                                 .font(.system(size: 11)).foregroundStyle(.primary)
                         }
@@ -55,7 +61,7 @@ struct CastPicker: View {
         }
         .padding(14)
         .frame(width: 430)
-        .task { if cast.devices.isEmpty { await cast.scan() } }
+        .task { await cast.watchWhileOpen() }   // à chaque ouverture, puis toutes les 8 s tant qu'il est ouvert
     }
 }
 
@@ -326,7 +332,7 @@ struct CastToTVMenu: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help(cast.lastDevice.map { "Regarder sur \($0.name)" } ?? "Regarder sur la télé")
-        .task { if cast.devices.isEmpty { await cast.scan() } }
+        .task { await cast.watchWhileOpen() }   // à chaque ouverture, puis toutes les 8 s tant qu'il est ouvert
     }
 }
 

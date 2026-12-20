@@ -311,6 +311,7 @@ public struct DLNAControl: CastRenderer {
         let (data, resp) = try await session.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let tree = XMLTree.parse(data)
+        if !action.hasPrefix("Get") || code >= 400 { CastSession.log?("ordre \(action) → HTTP \(code)") }
         if code >= 400 || tree?.descendants("Fault").isEmpty == false {
             let err = tree?.descendants("UPnPError").first
             throw UPnPFault(code: err?.child("errorCode")?.text.flatMap(Int.init) ?? code,

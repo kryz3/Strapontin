@@ -51,6 +51,17 @@ public final class CastSession: ObservableObject {
     private var generation = 0
     private var seekTask: Task<Void, Never>?
     private var starting = false
+    /// La télé a dit « lecture » pour ce qui est en cours : avant ça, un « arrêté » veut dire « en chargement ».
+    private var sawPlaying = false
+    /// Position de reprise à demander une fois que la télé lit vraiment (une avance pendant le chargement la perd).
+    private var pendingSeek: Double?
+    private var lastState: RendererStatus.State?
+    private var lastReplay = Date.distantPast
+    /// Juste après une avance, une Samsung peut passer un instant par « arrêté » : ce n'est pas un arrêt.
+    private var graceUntil = Date.distantPast
+    /// Journal du cast (ordres, états lus sur la télé, requêtes reçues), pour comprendre un échec chez soi.
+    nonisolated(unsafe) public static var log: (@Sendable (String) -> Void)?
+    func note(_ s: String) { Self.log?(s) }
     private var lastTraffic: (bytes: Int64, at: Date)?
     private var noticeTask: Task<Void, Never>?
     /// L'adresse du Mac quand on a publié la vidéo (si elle change, les adresses données à la télé sont mortes).
@@ -76,8 +87,13 @@ public final class CastSession: ObservableObject {
         self.pipeline = pipeline
         self.makeRenderer = makeRenderer
         server.onEvent = { [weak self] e in
-            if case .fetched(_, _, let method, _) = e, method == "GET" {
-                Task { @MainActor in self?.fetched = true }
+            switch e {
+            case .fetched(let path, let from, let method, let range):
+                let name = path.split(separator: "/").last.map(String.init) ?? path
+                Self.log?("télé \(from) → \(method) \(name)\(range.map { " Range: \($0)" } ?? "")")
+                if method == "GET" { Task { @MainActor in self?.fetched = true } }
+            case .refused(let from):
+                Self.log?("requête refusée (adresse \(from) ≠ télé)")
             }
         }
     }
@@ -200,12 +216,11 @@ public final class CastSession: ObservableObject {
             fail(map(error)); return
         }
         guard gen == generation else { return }
-        // fichier servi tel quel : on demande à la télé d'aller à la position de reprise
-        if plan.byteSeek, start > 1 {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard gen == generation else { return }
-            try? await renderer.seek(to: start)
-        }
+        // fichier servi tel quel : la position de reprise est demandée quand la télé lit vraiment
+        pendingSeek = plan.byteSeek && start > 1 ? start : nil
+        sawPlaying = false
+        lastState = nil
+        note("envoi à \(device.name) (\(device.host)) : \(plan.reason), \(plan.mime)\(start > 1 ? ", reprise à \(Int(start)) s" : "")")
         startedAt = Date()
         failures = 0
         phase = .buffering
@@ -259,6 +274,10 @@ public final class CastSession: ObservableObject {
             return
         }
         guard gen == generation, self.published == published else { return }
+        if s.state != lastState {
+            note("état de la télé : \(s.state.rawValue)\(s.position.map { " à \(Int($0)) s" } ?? "")")
+            lastState = s.state
+        }
         let wasReconnecting = phase == .reconnecting
         failures = 0
         if let v = s.volume { volume = v }
@@ -290,20 +309,52 @@ public final class CastSession: ObservableObject {
         case .playing:
             // la télé dit « lecture » mais ne tire plus rien depuis un moment (flux) : on dit ce qui est vrai
             phase = starving ? .buffering : .playing
+            if !sawPlaying {
+                sawPlaying = true
+                if let t = pendingSeek {
+                    pendingSeek = nil
+                    note("reprise : avance à \(Int(t)) s")
+                    graceUntil = Date().addingTimeInterval(12)
+                    try? await renderer.seek(to: t)
+                }
+            }
         case .paused:
             phase = .paused
         case .transitioning:
             phase = .buffering
+            // en transition depuis trop longtemps sans avoir lu : un nouvel ordre « lecture » la débloque souvent
+            if !sawPlaying, elapsed > 10, Date().timeIntervalSince(lastReplay) > 8 {
+                lastReplay = Date()
+                note("toujours en chargement après \(Int(elapsed)) s : nouvel ordre « lecture »")
+                try? await renderer.play()
+            }
         case .stopped, .noMedia:
             if let d = duration, d > 0, position > d - 20 {
                 finished()
             } else if !fetched, elapsed > fetchDeadline {
                 fail(.neverFetched(device.name))
-            } else if fetched, elapsed > 4 {
+            } else if sawPlaying, Date() < graceUntil {
+                // juste après une avance : la télé recharge
+                phase = .buffering
+                if Date().timeIntervalSince(lastReplay) > 4 {
+                    lastReplay = Date()
+                    note("arrêt passager après une avance : nouvel ordre « lecture »")
+                    try? await renderer.play()
+                }
+            } else if sawPlaying, elapsed > 4 {
                 // arrêtée sur la télé (touche Stop, Retour, veille) : on le dit, et « Reprendre » repart d'ici
                 fail(.stoppedOnTV(device.name))
-            } else if elapsed > 25 {
-                fail(.formatRefused(device.name, detail: "elle s'est arrêtée sans lire"))
+            } else if !sawPlaying, elapsed > 40 {
+                fail(.formatRefused(device.name, detail: fetched ? "elle a chargé la vidéo mais n'a pas démarré la lecture"
+                                                              : "elle s'est arrêtée sans lire"))
+            } else if !sawPlaying {
+                // encore en chargement : certaines Samsung attendent un nouvel ordre « lecture » une fois prêtes
+                phase = .buffering
+                if Date().timeIntervalSince(lastReplay) > 5, elapsed > 3 {
+                    lastReplay = Date()
+                    note("la télé est à l'arrêt sans avoir lu : nouvel ordre « lecture »")
+                    try? await renderer.play()
+                }
             }
         case .unknown:
             break
@@ -340,6 +391,7 @@ public final class CastSession: ObservableObject {
     }
 
     private func fail(_ e: CastError) {
+        note("échec : \(e.localizedDescription)")
         phase = .failed(e)
         poll?.cancel()
         // plus rien à envoyer : la conversion ou le relais s'arrête (et la connexion IPTV se libère)
@@ -395,6 +447,8 @@ public final class CastSession: ObservableObject {
             seekTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard !Task.isCancelled, let self else { return }
+                self.graceUntil = Date().addingTimeInterval(12)
+                self.note("avance à \(Int(target)) s")
                 if !(await self.command("Avance", { try await renderer.seek(to: target) })) {
                     // certaines télés refusent l'avance à chaud : on relance à la position
                     await self.send(at: target)

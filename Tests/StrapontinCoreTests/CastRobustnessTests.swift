@@ -99,6 +99,33 @@ final class CastRobustnessTests: XCTestCase {
         try await wait(s, "nouvel essai", timeout: 6) { $0.phase == .reconnecting }
     }
 
+    /// La séquence de la CU7105 (20/12) : après « lecture », la télé reste « arrêtée » quelques secondes en chargeant.
+    /// L'app ne doit ni couper ni retirer la vidéo : elle attend, redonne l'ordre « lecture », et la télé démarre.
+    func testSamsungThatSaysStoppedWhileLoadingStillPlays() async throws {
+        tv.loadingStopped = 6
+        let s = CastSession(pipeline: nil)
+        await s.start(try movie("mobland.mkv", duration: 600), on: try await device())
+        try await Task.sleep(nanoseconds: 5_000_000_000)
+        XCTAssertFalse({ if case .failed = s.phase { return true }; return false }(), "pas d'échec pendant le chargement : \(s.phase)")
+        try await wait(s, "lecture après le chargement", timeout: 15) { $0.phase == .playing }
+        XCTAssertGreaterThanOrEqual(tv.actions.filter { $0 == "Play" }.count, 2, "nouvel ordre « lecture » une fois prête")
+    }
+
+    /// Reprise à 20 min : l'avance n'est demandée qu'une fois la télé en lecture, et un arrêt passager après l'avance
+    /// n'est pas pris pour un arrêt.
+    func testResumeSeekWaitsForPlayingAndSurvivesATransientStop() async throws {
+        tv.trackDuration = 3000
+        tv.stopsOnSeek = true
+        let s = CastSession(pipeline: nil)
+        var m = try movie("reprise.mkv", duration: 3000)
+        m.startAt = 1200
+        await s.start(m, on: try await device())
+        try await wait(s, "lecture") { $0.phase == .playing }
+        try await wait(s, "à la position de reprise", timeout: 15) { $0.phase == .playing && $0.position >= 1199 }
+        XCTAssertTrue(tv.actions.contains("Seek"))
+        XCTAssertFalse({ if case .failed = s.phase { return true }; return false }())
+    }
+
     // MARK: transmission et contrôles
 
     func testRapidSeeksDoNotStackConversions() async throws {

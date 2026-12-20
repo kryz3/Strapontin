@@ -12,6 +12,35 @@ final class CastController: ObservableObject {
     let session: CastSession
     @Published private(set) var devices: [CastDevice] = []
     @Published private(set) var scanning = false
+    /// Télés vues sur le réseau (annonce AirPlay) qui ne répondent pas encore : on réessaie toutes les 5 s pendant
+    /// 2 min (une Samsung peut mettre longtemps à rouvrir ses services après l'allumage de l'écran).
+    @Published private(set) var awaiting: Set<String> = []
+    private var awaitTask: Task<Void, Never>?
+    /// Télés qui ont répondu pendant la recherche en cours : les autres s'affichent « vérification… », jamais avec
+    /// l'état d'une recherche précédente présenté comme actuel.
+    @Published private(set) var confirmed: Set<String> = []
+
+    /// Tant que le panneau des télés est ouvert : recherche tout de suite, puis toutes les 8 s.
+    func watchWhileOpen() async {
+        while !Task.isCancelled {
+            await scan()
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+        }
+    }
+
+    /// Une télé qui vient de répondre : affichée aussitôt (les résultats s'ajoutent au fur et à mesure).
+    private func live(_ d: CastDevice) {
+        guard !d.standby else { return }
+        if let i = devices.firstIndex(where: { $0.id == d.id || (!$0.host.isEmpty && $0.host == d.host) }) {
+            var m = devices[i].merged(with: d)
+            m.standby = false
+            devices[i] = m
+            confirmed.insert(m.id)
+        } else {
+            devices.append(d)
+            confirmed.insert(d.id)
+        }
+    }
     /// Dernière recherche : rien trouvé (dit pourquoi et quoi faire).
     @Published private(set) var scanProblem: String?
     /// Télécommande Samsung de la télé en cours (si l'API répond).
@@ -45,6 +74,17 @@ final class CastController: ObservableObject {
         session.neighbour = { [weak self] m, d in self?.neighbour(m, d) }
         phaseWatch = session.$phase.sink { [weak self] p in self?.phaseChanged(p) }
         session.autoAdvance = AppSettings.shared.autoplayNext
+        // journal du cast : ~/Library/Logs/Strapontin/cast.log (ordres, états de la télé, requêtes reçues)
+        let logURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Logs/Strapontin/cast.log")
+        try? FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let essai = EssaiHarness.enabled
+        CastSession.log = { line in
+            let text = ISO8601DateFormatter().string(from: Date()) + " " + line + "\n"
+            if let h = try? FileHandle(forWritingTo: logURL) { h.seekToEndOfFile(); h.write(Data(text.utf8)); try? h.close() }
+            else { try? Data(text.utf8).write(to: logURL) }
+            if essai { print("ESSAI cast-journal", line); fflush(stdout) }
+        }
         // les télés déjà vues : proposées tout de suite (marquées en veille tant qu'elles n'ont pas répondu)
         if let d = UserDefaults.standard.data(forKey: "castDevices"), let list = try? JSONDecoder().decode([CastDevice].self, from: d) {
             devices = list.map { var x = $0; if x.mac != nil { x.standby = true }; return x }
@@ -72,9 +112,17 @@ final class CastController: ObservableObject {
         guard !scanning else { return }
         scanning = true
         scanProblem = nil
+        confirmed = []
         let box = DeviceBox()
         await withTaskGroup(of: Void.self) { g in
-            for d in discoverers { g.addTask { await d.scan(timeout: 3) { box.add($0) } } }
+            for d in discoverers {
+                g.addTask {
+                    await d.scan(timeout: 3) { dev in
+                        box.add(dev)
+                        Task { @MainActor in CastController.shared.live(dev) }
+                    }
+                }
+            }
         }
         var found = box.all
         // ce que l'API Samsung dit en plus (adresse MAC pour l'allumage)
@@ -93,12 +141,43 @@ final class CastController: ObservableObject {
             if let old = devices.first(where: { $0.host == d.host && $0.mac != nil }) { found[i].mac = old.mac; found[i].capabilities.wake = true }
         }
         devices = found.sorted { ($0.standby ? 1 : 0, $0.name) < ($1.standby ? 1 : 0, $1.name) }
+        confirmed = Set(devices.filter { !$0.standby }.map(\.id))
         remember()
         if !box.all.contains(where: { !$0.standby }) {
             scanProblem = devices.isEmpty ? CastError.noDeviceFound.localizedDescription
                 : "Aucune télé n'a répondu sur le réseau. Allume-la (elle doit être sur le même wifi que le Mac), puis ↻."
         }
         scanning = false
+        followSleepers()
+    }
+
+    /// Les télés annoncées mais pas encore joignables : ressondées toutes seules un moment, avec l'allumage réseau si on
+    /// connaît leur vraie adresse MAC, au lieu d'abandonner au premier essai.
+    private func followSleepers() {
+        let sleepers = devices.filter { $0.standby && !$0.host.isEmpty }.map(\.id)
+        awaiting = Set(sleepers)
+        guard !sleepers.isEmpty, awaitTask == nil else { return }
+        awaitTask = Task { [weak self] in
+            let end = Date().addingTimeInterval(120)
+            var n = 0
+            while Date() < end, let self, !self.awaiting.isEmpty, !Task.isCancelled {
+                for d in self.devices where self.awaiting.contains(d.id) { if n % 3 == 0, let mac = d.mac { WakeOnLAN.send(mac: mac) } }
+                n += 1
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                await self.scanQuietly()
+                self.awaiting = Set(self.devices.filter { $0.standby && !$0.host.isEmpty }.map(\.id))
+            }
+            self?.awaiting = []
+            self?.awaitTask = nil
+        }
+    }
+
+    /// Une recherche sans relancer le suivi (appelée par lui).
+    private func scanQuietly() async {
+        let t = awaitTask
+        awaitTask = nil
+        await scan()
+        awaitTask = t
     }
 
     // MARK: envoyer

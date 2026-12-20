@@ -14,6 +14,11 @@ final class FakeSamsungTV: @unchecked Sendable {
     var neverFetch = false
     /// Arrête de lire le flux tout en disant « lecture » (réseau saturé, télé bloquée).
     var stall = false
+    /// Comme la CU7105 : après « lecture », reste « arrêtée » ce temps-là avant de lire (chargement).
+    var loadingStopped: TimeInterval = 0
+    /// Comme une Samsung : une avance la met « arrêtée » ; il faut un nouvel ordre « lecture ».
+    var stopsOnSeek = false
+    private var loadUntil: Date?
     /// Durée annoncée (GetPositionInfo).
     var trackDuration: Double = 20
 
@@ -146,9 +151,23 @@ final class FakeSamsungTV: @unchecked Sendable {
             ok()
         case "Play":
             guard let uri = currentURI else { fault(701, "Transition not available"); return }
+            if stopsOnSeek, state == "STOPPED", playStart != nil, loadUntil == nil, basePos > 0 {
+                lock.lock(); state = "PLAYING"; playStart = Date(); lock.unlock(); ok(); return
+            }
             lock.lock(); state = "TRANSITIONING"; lock.unlock()
             ok()
             if neverFetch { return }
+            if loadingStopped > 0, loadUntil == nil {
+                // chargement façon CU7105 : « STOPPED » un moment, puis lecture seulement sur un nouvel ordre
+                lock.lock(); state = "STOPPED"; loadUntil = Date().addingTimeInterval(loadingStopped); lock.unlock()
+                fetch(uri) { _ in }
+                return
+            }
+            if let u = loadUntil, Date() < u { lock.lock(); state = "STOPPED"; lock.unlock(); return }   // encore en chargement
+            if loadUntil != nil {
+                lock.lock(); state = "PLAYING"; playStart = Date(); lock.unlock()
+                return
+            }
             fetch(uri) { [weak self] fine in
                 guard let self else { return }
                 self.lock.lock()
@@ -167,7 +186,7 @@ final class FakeSamsungTV: @unchecked Sendable {
             // pas d'avance sur une ressource qui ne l'annonce pas (DLNA.ORG_OP=01)
             guard currentMeta?.contains("DLNA.ORG_OP=01") == true else { fault(710, "Seek mode not supported"); return }
             let t = arg("Target").flatMap(DIDL.seconds) ?? 0
-            lock.lock(); basePos = t; playStart = Date(); lock.unlock()
+            lock.lock(); basePos = t; playStart = Date(); if stopsOnSeek { state = "STOPPED" }; lock.unlock()
             ok()
         case "GetTransportInfo":
             ok("<CurrentTransportState>\(state)</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>")
