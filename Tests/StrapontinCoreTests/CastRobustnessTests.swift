@@ -269,6 +269,22 @@ final class CastRobustnessTests: XCTestCase {
         XCTAssertEqual(server.traffic(for: url).bytes, 1000)
     }
 
+    /// Un titre accentué (« Épisode », « Chaîne d'essai ») : la vidéo est comptée, et bien retirée quand on change.
+    func testAccentedTitleIsCountedAndWithdrawn() async throws {
+        let server = CastServer()
+        try server.start()
+        defer { server.stop() }
+        let u = dir.appendingPathComponent("é.mkv")
+        try Data(repeating: 1, count: 1000).write(to: u)
+        let url = server.publish(.file(u, mime: "video/x-matroska"), name: "Épisode-1.mkv")
+        let (d, _) = try await URLSession.shared.data(from: url)
+        XCTAssertEqual(d.count, 1000)
+        XCTAssertEqual(server.traffic(for: url).bytes, 1000)
+        server.unpublish(url)
+        let (_, r) = try await URLSession.shared.data(from: url)
+        XCTAssertEqual((r as? HTTPURLResponse)?.statusCode, 404, "bien retirée")
+    }
+
     func testRelayRidesThroughAProviderCut() async throws {
         let flaky = try FlakyProvider(cutAfter: 50_000)
         defer { flaky.listener.cancel() }

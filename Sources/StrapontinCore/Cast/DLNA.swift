@@ -201,16 +201,32 @@ public struct UPnPFault: Error, Equatable, Sendable {
     /// Ce que veut dire le code, en clair.
     public var meaning: String {
         switch code {
-        case 701: return "action impossible dans l'état actuel"
-        case 710: return "avance impossible à cet endroit"
+        case 701: return "la télé n'était pas prête (elle changeait de vidéo)"
+        case 702: return "aucune vidéo chargée"
+        case 704: return "format de lecture non pris en charge"
+        case 705: return "format non pris en charge"
+        case 710: return "avance impossible dans ce fichier"
         case 711: return "position demandée invalide"
+        case 712: return "mode de lecture non pris en charge"
         case 714: return "type de fichier refusé"
         case 715: return "contenu occupé"
-        case 716: return "vidéo introuvable"
-        case 718: return "lecture non disponible"
+        case 716: return "la télé n'arrive pas à ouvrir l'adresse de la vidéo"
+        case 718: return "session de lecture perdue"
         case 401, 402: return "commande non reconnue"
         case 501: return "la télé n'a pas pu exécuter la commande"
         default: return description.isEmpty ? "erreur \(code)" : description
+        }
+    }
+
+    /// Comment réagir : réessayer plus tard, ou c'est la vidéo elle-même qu'elle ne lit pas.
+    public enum Kind { case notNow, videoRefused, unreachableURL, seekRefused, other }
+    public var kind: Kind {
+        switch code {
+        case 701, 715, 718, 501: return .notNow
+        case 704, 705, 714: return .videoRefused
+        case 716: return .unreachableURL
+        case 710, 711: return .seekRefused
+        default: return .other
         }
     }
 }

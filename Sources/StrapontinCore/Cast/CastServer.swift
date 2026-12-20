@@ -59,7 +59,7 @@ public final class CastServer: @unchecked Sendable {
     /// Ce que la télé a tiré de `url` : octets, et date du dernier envoi (nil si rien encore).
     public func traffic(for url: URL) -> (bytes: Int64, last: Date?) {
         lock.lock(); defer { lock.unlock() }
-        guard let t = traffic[url.path] else { return (0, nil) }
+        guard let t = traffic[Self.key(url)] else { return (0, nil) }
         return (t.bytes, t.last)
     }
     /// Adresse IP du Mac sur le réseau de la télé.
@@ -110,8 +110,8 @@ public final class CastServer: @unchecked Sendable {
     /// Retire une ressource (et arrête ce qui la produit).
     public func unpublish(_ url: URL) {
         lock.lock()
-        resources[url.path] = nil
-        let t = running.removeValue(forKey: url.path)
+        resources[Self.key(url)] = nil
+        let t = running.removeValue(forKey: Self.key(url))
         lock.unlock()
         t?.cancel()
     }
@@ -119,6 +119,12 @@ public final class CastServer: @unchecked Sendable {
     public func unpublishAll() {
         lock.lock(); let tasks = running.values; running = [:]; resources = [:]; lock.unlock()
         tasks.forEach { $0.cancel() }
+    }
+
+    /// La clé d'une ressource : son chemin tel qu'il circule (encodé). `URL.path` le décode (« É » au lieu de « %C3%89 ») :
+    /// avec lui, un titre accentué n'était ni retiré ni compté (bug trouvé par les séances automatiques du 20/12).
+    static func key(_ url: URL) -> String {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? url.path
     }
 
     static func token() -> String {

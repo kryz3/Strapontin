@@ -216,6 +216,8 @@ public enum CastError: LocalizedError, Equatable, Sendable {
     case tvSwitched(String)
     /// La lecture s'est arrêtée sur la télé (touche Stop, Retour, mise en veille).
     case stoppedOnTV(String)
+    /// La télé a refusé un ordre sans refuser la vidéo (occupée, pas prête…) : dit tel quel.
+    case tvBusy(String, detail: String)
     case sourceFailed(String)
     case conversionUnsupported(String)
     case notSupported(String)
@@ -240,6 +242,8 @@ public enum CastError: LocalizedError, Equatable, Sendable {
             return "Connexion perdue avec \(n). Nouvel essai en cours…"
         case .tvSwitched(let n):
             return "\(n) lit autre chose maintenant (sa télécommande, une autre app). « Reprendre » renvoie la vidéo où elle en était."
+        case .tvBusy(let n, let detail):
+            return "\(n) n'a pas pu suivre l'ordre (\(detail)). « Réessayer » repart d'ici."
         case .stoppedOnTV(let n):
             return "La lecture s'est arrêtée sur \(n) (touche Stop, Retour, ou mise en veille). « Reprendre » repart d'ici."
         case .sourceFailed(let why):

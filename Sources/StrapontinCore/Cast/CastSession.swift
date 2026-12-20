@@ -59,6 +59,26 @@ public final class CastSession: ObservableObject {
     private var lastReplay = Date.distantPast
     /// Juste après une avance, une Samsung peut passer un instant par « arrêté » : ce n'est pas un arrêt.
     private var graceUntil = Date.distantPast
+    /// La télé a annoncé lire notre adresse au moins une fois (avant, une autre adresse n'est pas « une autre source »).
+    private var seenOurURI = false
+    /// Dernière relance automatique d'un flux que la télé ne tirait plus.
+    private var lastRevive = Date.distantPast
+    /// Vidéos remplacées mais peut-être encore lues par la télé (elle n'a pas obéi au « Stop ») : retirées seulement quand
+    /// elle a pris la nouvelle, ou au bout de 30 s. Jamais une vidéo retirée sous les yeux de la télé.
+    private var retiring: [(url: URL, since: Date)] = []
+
+    /// Retire les anciennes vidéos que la télé ne lit plus : elle en a pris une autre, ou elle est arrêtée.
+    private func retireOld(tvURI: String?, tvState: RendererStatus.State?) {
+        let keep = retiring.filter { r in
+            let token = r.url.pathComponents.dropLast().last ?? ""
+            let stillThere = tvURI.map { $0.contains(token) } ?? true
+            let idle = tvState == .stopped || tvState == .noMedia
+            // en lecture de l'ancienne vidéo : gardée (au plus 10 min, si la télé ne répond plus du tout)
+            return stillThere && !idle && Date().timeIntervalSince(r.since) < 600
+        }
+        for r in retiring where !keep.contains(where: { $0.url == r.url }) { server.unpublish(r.url) }
+        retiring = keep
+    }
     /// Journal du cast (ordres, états lus sur la télé, requêtes reçues), pour comprendre un échec chez soi.
     nonisolated(unsafe) public static var log: (@Sendable (String) -> Void)?
     func note(_ s: String) { Self.log?(s) }
@@ -115,6 +135,18 @@ public final class CastSession: ObservableObject {
         starting = true
         defer { starting = false }
         if let old = self.device, old.id != device.id, let r = renderer { try? await r.stop() }
+        // même télé (épisode suivant, chaîne ±, « Réessayer ») : on l'arrête d'abord et on attend qu'elle le soit, avant de
+        // retirer la vidéo qu'elle lit (sinon elle la perd en pleine lecture)
+        else if let r = renderer, published != nil || !retiring.isEmpty, isActive || phase == .reconnecting || {
+                    if case .failed = phase { return true }; return false }() {
+            poll?.cancel()
+            published = nil
+            _ = try? await Self.whenReady(tries: 3) { try await r.stop() }
+            for _ in 0..<10 {
+                if let st = try? await r.status(), st.state == .stopped || st.state == .noMedia { break }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
         guard gen == generation else { return }
         await teardown(keepDevice: true)
         self.device = device
@@ -171,9 +203,13 @@ public final class CastSession: ObservableObject {
         let gen = gen ?? generation
         guard gen == generation, let media, let plan, let device, let renderer else { return }
         poll?.cancel()
+        // un état lu juste avant (encore en route) ne doit pas être pris pour celui de la nouvelle vidéo : notre propre
+        // « Stop » serait vu comme un arrêt fait sur la télé
+        let previous = published
+        published = nil
         // la télé lit déjà une vidéo à nous : on l'arrête d'abord, et on attend qu'elle le soit (sinon le nouvel ordre
         // arrive pendant qu'elle change de vidéo, et elle répond « pas maintenant »)
-        if published != nil, sawPlaying || lastState == .transitioning || lastState == .paused {
+        if previous != nil, sawPlaying || lastState == .transitioning || lastState == .paused {
             note("arrêt de la vidéo en cours avant d'envoyer la suivante")
             _ = try? await renderer.stop()
             for _ in 0..<10 {
@@ -182,7 +218,11 @@ public final class CastSession: ObservableObject {
             }
             guard gen == generation else { return }
         }
-        if let published { server.unpublish(published) }   // arrête aussi la conversion ou le relais d'avant
+        if let previous {
+            // un flux IPTV : retiré tout de suite (une seule connexion chez le fournisseur) ; un fichier : gardé un moment,
+            // au cas où la télé le lirait encore
+            if case .live = media.source { server.unpublish(previous) } else { retiring.append((previous, Date())) }
+        }
         fetched = false
         lastTraffic = nil
         phase = .preparing("Envoi à \(device.name)…")
@@ -212,8 +252,10 @@ public final class CastSession: ObservableObject {
         published = url
         note("envoi à \(device.name) (\(device.host)) : \(plan.reason), \(plan.mime)\(start > 1 ? ", à \(Int(start)) s" : "")")
         do {
-            try await renderer.load(url, mime: plan.mime, title: media.title, duration: media.format?.duration,
-                                    captions: captionsURL, artwork: media.artwork, byteSeek: plan.byteSeek)
+            let cap = captionsURL, art = media.artwork, dur = media.format?.duration, title = media.title
+            try await Self.whenReady {
+                try await renderer.load(url, mime: plan.mime, title: title, duration: dur, captions: cap, artwork: art, byteSeek: plan.byteSeek)
+            }
             guard gen == generation else { return }
             try await Self.whenReady { try await renderer.play() }
         } catch let f as UPnPFault where f.code == 714 && plan.route == .serveFile && pipeline != nil {
@@ -231,6 +273,7 @@ public final class CastSession: ObservableObject {
         // fichier servi tel quel : la position de reprise est demandée quand la télé lit vraiment (pas pour quelques secondes)
         pendingSeek = plan.byteSeek && start > 30 ? start : nil
         sawPlaying = false
+        seenOurURI = false
         lastState = nil
         startedAt = Date()
         failures = 0
@@ -243,10 +286,15 @@ public final class CastSession: ObservableObject {
     static func whenReady(tries: Int = 10, _ op: () async throws -> Void) async throws {
         var n = 0
         while true {
-            do { try await op(); return } catch let f as UPnPFault where f.code == 701 && n < tries {
+            do { try await op(); return } catch let f as UPnPFault where f.kind == .notNow && n < tries {
                 n += 1
-                CastSession.log?("la télé répond « pas maintenant » (701) : nouvel essai dans 1 s")
+                CastSession.log?("la télé répond « pas maintenant » (\(f.code)) : nouvel essai dans 1 s")
                 try await Task.sleep(nanoseconds: 1_000_000_000)
+            } catch let e as URLError where n < min(tries, 3) && [.networkConnectionLost, .timedOut, .cannotParseResponse, .badServerResponse].contains(e.code) {
+                // ordre perdu en route (Wi-Fi) : on le renvoie
+                n += 1
+                CastSession.log?("ordre perdu en route (\(NetworkReason.describe(e))) : renvoi")
+                try await Task.sleep(nanoseconds: 500_000_000)
             }
         }
     }
@@ -298,6 +346,7 @@ public final class CastSession: ObservableObject {
             return
         }
         guard gen == generation, self.published == published else { return }
+        retireOld(tvURI: s.currentURI, tvState: s.state)
         if s.state != lastState {
             note("état de la télé : \(s.state.rawValue)\(s.position.map { " à \(Int($0)) s" } ?? "")")
             lastState = s.state
@@ -309,8 +358,10 @@ public final class CastSession: ObservableObject {
 
         // la télé lit-elle encore notre vidéo ? (une autre app, une autre source, un autre téléphone l'a prise)
         let token = published.pathComponents.dropLast().last ?? ""
-        if let uri = s.currentURI, !uri.isEmpty, !token.isEmpty, !uri.contains(token), fetched || wasReconnecting {
-            fail(.tvSwitched(device.name)); return
+        if let uri = s.currentURI, !uri.isEmpty, !token.isEmpty {
+            if uri.contains(token) { seenOurURI = true }
+            // une autre adresse après avoir lu la nôtre : quelqu'un a pris la télé (pas : elle n'a pas encore pris la nôtre)
+            else if seenOurURI, !uri.contains("/cast/"), fetched || wasReconnecting { fail(.tvSwitched(device.name)); return }
         }
 
         // ce que la télé tire vraiment
@@ -333,6 +384,14 @@ public final class CastSession: ObservableObject {
         case .playing:
             // la télé dit « lecture » mais ne tire plus rien depuis un moment (flux) : on dit ce qui est vrai
             phase = starving ? .buffering : .playing
+            // et si ça dure, on lui redonne le flux à la position actuelle (une télé bloquée ne se débloque pas seule)
+            if starving, let last = t.last ?? lastTraffic?.at, Date().timeIntervalSince(last) > starvedAfter * 2,
+               Date().timeIntervalSince(lastRevive) > 45, media?.isLive != true || plan?.route == .relay {
+                lastRevive = Date()
+                note("la télé dit « lecture » mais ne tire plus rien depuis \(Int(Date().timeIntervalSince(last))) s : flux renvoyé à \(Int(position)) s")
+                await send(at: media?.isLive == true ? 0 : position)
+                return
+            }
             if !sawPlaying {
                 sawPlaying = true
                 if let t = pendingSeek {
@@ -404,8 +463,13 @@ public final class CastSession: ObservableObject {
     private func map(_ error: Error) -> CastError {
         let name = device?.name ?? "La télé"
         if let f = error as? UPnPFault {
-            if f.code == 701 { return .connectionLost(name) }   // « pas maintenant » répété : pas un refus de la vidéo
-            return .formatRefused(name, detail: f.meaning)
+            // « refuse la vidéo » seulement quand c'est prouvé (type ou format refusé) ; le reste est dit tel quel
+            switch f.kind {
+            case .videoRefused: return .formatRefused(name, detail: f.meaning)
+            case .unreachableURL: return .neverFetched(name)
+            case .notNow: return .tvBusy(name, detail: f.meaning)
+            case .seekRefused, .other: return .tvBusy(name, detail: f.meaning)
+            }
         }
         if let e = error as? URLError {
             switch e.code {
@@ -421,8 +485,9 @@ public final class CastSession: ObservableObject {
         note("échec : \(e.localizedDescription)")
         phase = .failed(e)
         poll?.cancel()
-        // plus rien à envoyer : la conversion ou le relais s'arrête (et la connexion IPTV se libère)
-        if let published { server.unpublish(published) }
+        // la télé est partie : la conversion ou le relais s'arrête (et la connexion IPTV se libère). Sinon la vidéo reste
+        // servie : la télé peut encore la lire (un ordre a échoué, pas la lecture) ; « Réessayer » ou « Arrêter » la retire.
+        if case .deviceUnreachable = e, let published { server.unpublish(published) }
     }
 
     private func say(_ text: String) {
@@ -451,6 +516,7 @@ public final class CastSession: ObservableObject {
         case .playing, .buffering:
             if await command("Pause", { try await renderer.pause() }) { phase = .paused }
         case .paused:
+            graceUntil = Date().addingTimeInterval(12)   // une Samsung peut repasser par « arrêtée » en reprenant
             if await command("Lecture", { try await renderer.play() }) { phase = .buffering }
         case .failed, .ended:
             await retry()
@@ -563,6 +629,7 @@ public final class CastSession: ObservableObject {
     }
 
     private func teardown(keepDevice: Bool) async {
+        retiring = []
         poll?.cancel()
         poll = nil
         seekTask?.cancel()

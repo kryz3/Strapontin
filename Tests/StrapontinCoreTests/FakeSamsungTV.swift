@@ -23,6 +23,14 @@ final class FakeSamsungTV: @unchecked Sendable {
     private var busyUntil: Date?
     /// Comme la CU7105 : refuse l'avance dans ce fichier (erreur 710).
     var refusesSeek = false
+    /// Mode « hostile » (comme une vraie Samsung, en pire) : réponses lentes, « pas maintenant » (701) au hasard,
+    /// avance refusée en HTTP 500 sans détail, connexions coupées sans réponse, arrêts passagers au chargement.
+    var hostile = false
+    private var rng = SystemRandomNumberGenerator()
+    /// Fautes de l'app vues par la télé : la vidéo retirée (404) pendant qu'elle la lisait.
+    private(set) var violations: [String] = []
+    /// Combien de fois la télé a vraiment refusé la vidéo (714) : seul cas où l'app peut dire « refuse la vidéo ».
+    private(set) var realRefusals = 0
     private var loadUntil: Date?
     /// Durée annoncée (GetPositionInfo).
     var trackDuration: Double = 20
@@ -128,9 +136,26 @@ final class FakeSamsungTV: @unchecked Sendable {
         let first = head.components(separatedBy: "\r\n")[0].split(separator: " ")
         let path = String(first[1])
         if path == "/dmr" { reply(c, 200, description); return }
+        guard hostile else { handleNow(c, head: head, body: body); return }
+        let isGet = head.contains("#Get")
+        let roll = Double.random(in: 0..<1, using: &rng)
+        if roll < (isGet ? 0.03 : 0.05) { c.cancel(); return }                      // coupée sans réponse
+        let delay = isGet ? Double.random(in: 0..<0.3, using: &rng) : Double.random(in: 0..<2.5, using: &rng)
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.handleNow(c, head: head, body: body, hostileRoll: roll) }
+    }
+
+    private func handleNow(_ c: NWConnection, head: String, body: String, hostileRoll: Double = 1) {
         let action = head.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("soapaction:") }?
             .split(separator: "#").last.map { $0.replacingOccurrences(of: "\"", with: "") } ?? ""
         lock.lock(); actions.append(action); lock.unlock()
+        if hostile, ["Play", "Seek", "SetAVTransportURI", "Pause"].contains(action), hostileRoll > 0.85 {
+            reply(c, 500, "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><s:Fault><detail><UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\"><errorCode>701</errorCode><errorDescription>Transition not available</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>")
+            return
+        }
+        if hostile, action == "Seek", hostileRoll > 0.7 {
+            reply(c, 500, "")   // comme la CU7105 : 500 sans explication
+            return
+        }
         func arg(_ n: String) -> String? {
             guard let a = body.range(of: "<\(n)>"), let b = body.range(of: "</\(n)>", range: a.upperBound..<body.endIndex) else { return nil }
             return String(body[a.upperBound..<b.lowerBound])
@@ -151,9 +176,10 @@ final class FakeSamsungTV: @unchecked Sendable {
             // le type annoncé dans la fiche DIDL doit être accepté
             guard let r = meta.range(of: "protocolInfo=\"http-get:*:"),
                   let mime = meta[r.upperBound...].split(separator: ":").first.map(String.init),
-                  accepted.contains(mime) else { fault(714, "Illegal MIME-type"); return }
+                  accepted.contains(mime) else { realRefusals += 1; fault(714, "Illegal MIME-type"); return }
             lock.lock(); currentURI = arg("CurrentURI"); currentMeta = meta; state = "STOPPED"; basePos = 0
             if busyAfterLoad > 0 { busyUntil = Date().addingTimeInterval(busyAfterLoad) }
+            if hostile { loadUntil = nil; loadingStopped = 0; busyUntil = Bool.random(using: &rng) ? Date().addingTimeInterval(1.5) : nil }
             lock.unlock()
             ok()
         case "Play":
@@ -165,6 +191,7 @@ final class FakeSamsungTV: @unchecked Sendable {
             lock.lock(); state = "TRANSITIONING"; lock.unlock()
             ok()
             if neverFetch { return }
+            if hostile, loadingStopped == 0, Bool.random(using: &rng) { loadingStopped = Double.random(in: 1..<4, using: &rng) }
             if loadingStopped > 0, loadUntil == nil {
                 // chargement façon CU7105 : « STOPPED » un moment, puis lecture seulement sur un nouvel ordre
                 lock.lock(); state = "STOPPED"; loadUntil = Date().addingTimeInterval(loadingStopped); lock.unlock()
@@ -173,7 +200,9 @@ final class FakeSamsungTV: @unchecked Sendable {
             }
             if let u = loadUntil, Date() < u { lock.lock(); state = "STOPPED"; lock.unlock(); return }   // encore en chargement
             if loadUntil != nil {
-                lock.lock(); state = "PLAYING"; playStart = Date(); lock.unlock()
+                lock.lock(); state = "PLAYING"; playStart = Date(); let reading = readers > 0; lock.unlock()
+                // une télé qui lit tire la vidéo : si sa connexion de chargement est tombée, elle en rouvre une
+                if !reading { fetch(uri) { _ in } }
                 return
             }
             fetch(uri) { [weak self] fine in
@@ -222,6 +251,14 @@ final class FakeSamsungTV: @unchecked Sendable {
             get.setValue("bytes=0-", forHTTPHeaderField: "Range")
             get.setValue("1", forHTTPHeaderField: "getcontentFeatures.dlna.org")
             guard let (bytes, r) = try? await URLSession.shared.bytes(for: get), let h = r as? HTTPURLResponse else { done(false); return }
+            if h.statusCode == 404 {
+                lock.lock()
+                let mine = currentURI == uri, st = state
+                if mine, st == "PLAYING" || st == "TRANSITIONING" {
+                    violations.append("404 pendant \(st) sur \(url.lastPathComponent) ; derniers ordres : \(actions.suffix(6).joined(separator: ","))")
+                }
+                lock.unlock()
+            }
             var n = 0
             var reported = false
             lock.lock(); readers += 1; lock.unlock()
@@ -232,8 +269,8 @@ final class FakeSamsungTV: @unchecked Sendable {
                     n += 1
                     if n == 64 * 1024, !reported { record("GET", h, n); reported = true; done(h.statusCode < 400) }
                     if n % 65536 == 0 {
-                        lock.lock(); let mine = currentURI == uri, stalled = stall, stopped = state == "STOPPED"; lock.unlock()
-                        if !mine || stopped { break }
+                        lock.lock(); let mine = currentURI == uri, stalled = stall, stopped = state == "STOPPED" && loadUntil == nil; lock.unlock()
+                        if !mine || stopped { break }   // pendant le chargement, la télé garde sa connexion
                         while stall { try await Task.sleep(nanoseconds: 100_000_000); lock.lock(); let st = stall; lock.unlock(); if !st { break }; _ = stalled }
                         try await Task.sleep(nanoseconds: 2_000_000)
                     }
