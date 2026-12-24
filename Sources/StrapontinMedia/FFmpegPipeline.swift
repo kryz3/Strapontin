@@ -79,6 +79,39 @@ public struct FFmpegPipeline: MediaPipeline {
         } onCancel: { cancel.pointee = 1 }
     }
 
+    public func tracks(_ source: CastMedia.Source) async throws -> [MediaTrack] {
+        let p = Self.parts(source)
+        return try await Self.onThread {
+            var buf = [cr_track](repeating: cr_track(), count: 64)
+            var err = [CChar](repeating: 0, count: 256)
+            let n = cr_tracks(p.url, p.headers, p.ua, &buf, Int32(buf.count), nil, &err, Int32(err.count))
+            guard n >= 0 else { throw Failure(message: String(cString: err)) }
+            func s<T>(_ t: T) -> String { withUnsafeBytes(of: t) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } }
+            return buf.prefix(Int(n)).map { t in
+                MediaTrack(index: Int(t.index), kind: t.kind == 1 ? .audio : .subtitle, codec: s(t.codec),
+                           language: s(t.language).isEmpty ? nil : s(t.language), title: s(t.title).isEmpty ? nil : s(t.title),
+                           isDefault: t.is_default != 0, channels: Int(t.channels))
+            }
+        }
+    }
+
+    public func subtitleSRT(_ source: CastMedia.Source, index: Int) async throws -> Data {
+        let p = Self.parts(source)
+        final class Buf: @unchecked Sendable { var d = Data() }
+        let b = Buf()
+        try await Self.onThread {
+            var err = [CChar](repeating: 0, count: 256)
+            let opaque = Unmanaged.passUnretained(b).toOpaque()
+            let r = cr_extract_srt(p.url, Int32(index), { o, buf, len in
+                guard let o, let buf else { return -1 }
+                Unmanaged<Buf>.fromOpaque(o).takeUnretainedValue().d.append(buf, count: Int(len))
+                return 0
+            }, opaque, nil, &err, Int32(err.count))
+            if r != 0 { throw Failure(message: String(cString: err)) }
+        }
+        return b.d
+    }
+
     /// Le travail bloquant (ffmpeg) sur un fil à lui, pas sur ceux de Swift Concurrency.
     static func onThread<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { k in

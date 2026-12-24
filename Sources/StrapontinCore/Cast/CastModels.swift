@@ -277,3 +277,36 @@ public protocol MediaPipeline: Sendable {
     func convert(_ source: CastMedia.Source, start: Double, audio: CastPlan.AudioAction, video: CastPlan.VideoAction,
                  audioIndex: Int?, into sink: StreamSink) async throws
 }
+
+/// Une piste du fichier (son ou sous-titres), à choisir depuis la télécommande.
+public struct MediaTrack: Identifiable, Equatable, Sendable {
+    public enum Kind: Sendable { case audio, subtitle }
+    public var index: Int
+    public var kind: Kind
+    public var codec: String
+    public var language: String?
+    public var title: String?
+    public var isDefault: Bool
+    public var channels: Int
+    public var id: Int { index }
+    public init(index: Int, kind: Kind, codec: String, language: String?, title: String?, isDefault: Bool, channels: Int = 0) {
+        self.index = index; self.kind = kind; self.codec = codec; self.language = language; self.title = title
+        self.isDefault = isDefault; self.channels = channels
+    }
+    /// Sous-titres texte (envoyables à la télé en SRT) ; les sous-titres en image (PGS, VobSub) ne le sont pas.
+    public var isText: Bool { ["subrip", "text", "ass", "ssa", "mov_text", "webvtt"].contains(codec) }
+    /// « Français (forcés) · E-AC3 5.1 »
+    public var label: String {
+        var parts: [String] = []
+        let lang = MediaTracks.languageName(language, title: title)
+        parts.append(lang)
+        if let t = title, !t.isEmpty, !lang.lowercased().contains(t.lowercased()) { parts.append(t) }
+        if kind == .audio { parts.append(CastPlanner.codecName(codec) + (channels >= 6 ? " 5.1" : channels == 2 ? " stéréo" : "")) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+public extension MediaPipeline {
+    func tracks(_ source: CastMedia.Source) async throws -> [MediaTrack] { [] }
+    func subtitleSRT(_ source: CastMedia.Source, index: Int) async throws -> Data { throw CastError.notSupported("extraire ces sous-titres") }
+}

@@ -39,3 +39,21 @@ int cr_probe(const char *url, const char *headers, const char *user_agent, int a
 int cr_remux(const cr_options *o, cr_write_cb cb, void *opaque, volatile int *cancel, char *err, int errlen);
 
 #endif
+
+// Pistes d'un fichier (son et sous-titres), pour les choisir depuis la télécommande.
+typedef struct {
+    int index;          // index dans le fichier
+    int kind;           // 1 son, 2 sous-titres
+    char codec[32];
+    char language[16];
+    char title[96];
+    int is_default;
+    int channels;
+} cr_track;
+
+// Remplit jusqu'à `max` pistes ; renvoie leur nombre (< 0 : erreur, `err` dit pourquoi).
+int cr_tracks(const char *url, const char *headers, const char *user_agent, cr_track *out, int max,
+              volatile int *cancel, char *err, int errlen);
+
+// Extrait la piste de sous-titres `index` en SRT (texte : SubRip, ASS/SSA convertis). Écrit par `cb`. 0 : ok.
+int cr_extract_srt(const char *url, int index, cr_write_cb cb, void *opaque, volatile int *cancel, char *err, int errlen);

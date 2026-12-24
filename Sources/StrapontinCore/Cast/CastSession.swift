@@ -33,6 +33,13 @@ public final class CastSession: ObservableObject {
     @Published public private(set) var fetched = false
     /// Débit réellement tiré par la télé (octets/s, moyenne sur quelques secondes) ; nil avant le premier octet.
     @Published public private(set) var throughput: Double?
+    /// Pistes du fichier (son, sous-titres), lues après l'envoi ; vides pour une chaîne en direct.
+    @Published public private(set) var tracks: [MediaTrack] = []
+    public enum SubtitleChoice: Equatable { case none, embedded(Int), file(URL), downloaded(String) }
+    @Published public private(set) var subtitleChoice: SubtitleChoice = .none
+    /// Décalage appliqué aux sous-titres envoyés (secondes, + = plus tard).
+    @Published public private(set) var subtitleShift: Double = 0
+    private var subtitleData: Data?
     /// Message passager (« Commande refusée par la télé : … ») : aucun bouton ne doit échouer en silence.
     @Published public private(set) var notice: String?
 
@@ -192,8 +199,22 @@ public final class CastSession: ObservableObject {
             plan = p
             if p.isConverted && pipeline == nil { fail(.conversionUnsupported(p.reason)); return }
         }
+        subtitleShift = 0
+        subtitleChoice = .none
+        subtitleData = nil
         if let sub = m.subtitleFile, device.capabilities.subtitles != .none, let data = try? Data(contentsOf: sub) {
+            subtitleData = data
+            subtitleChoice = .file(sub)
             captionsURL = server.publish(.data(data, mime: "text/srt"), name: "sous-titres.srt")
+        }
+        tracks = []
+        if !m.isLive, let pipeline {
+            let src = m.source
+            Task { [weak self] in
+                let t = (try? await pipeline.tracks(src)) ?? []
+                guard let self, gen == self.generation else { return }
+                self.tracks = t
+            }
         }
         await send(at: m.startAt, generation: gen)
     }
@@ -569,6 +590,73 @@ public final class CastSession: ObservableObject {
     }
 
     public func skip(_ delta: Double) async { await seek(to: position + delta) }
+
+    // MARK: sous-titres et son
+
+    /// Ce que la télé sait faire des sous-titres (sinon, dit pourquoi).
+    public var subtitlesUnavailable: String? {
+        guard let device else { return "aucune télé" }
+        if device.capabilities.subtitles == .none { return "cette télé ne reçoit pas de sous-titres séparés" }
+        if media?.isLive == true { return "pas de sous-titres pour une chaîne en direct" }
+        return nil
+    }
+
+    /// Choisit les sous-titres envoyés à la télé (ou aucun) ; la télé les reçoit avec la vidéo, qui repart à la même position.
+    public func setSubtitles(_ choice: SubtitleChoice, data: Data? = nil) async {
+        guard subtitlesUnavailable == nil, let media else { return }
+        var srt: Data?
+        switch choice {
+        case .none: srt = nil
+        case .file(let u): srt = try? Data(contentsOf: u)
+        case .downloaded: srt = data
+        case .embedded(let i):
+            guard let pipeline else { return }
+            do { srt = try await pipeline.subtitleSRT(media.source, index: i) } catch {
+                say("Sous-titres impossibles à envoyer : \(error.localizedDescription)"); return
+            }
+        }
+        if choice != .none, (srt?.isEmpty ?? true) { say("Ces sous-titres sont vides."); return }
+        subtitleChoice = choice
+        subtitleData = srt
+        subtitleShift = 0
+        await resendCaptions()
+    }
+
+    /// Décale les sous-titres (Z / X sur le Mac) et les renvoie.
+    public func shiftSubtitles(by delta: Double) async {
+        guard subtitleData != nil else { return }
+        subtitleShift += delta
+        await resendCaptions()
+    }
+
+    private func resendCaptions() async {
+        if let c = captionsURL { server.unpublish(c); captionsURL = nil }
+        if let d = subtitleData {
+            let shifted = subtitleShift == 0 ? d : SRT.shift(d, by: subtitleShift)
+            captionsURL = server.publish(.data(shifted, mime: "text/srt"), name: "sous-titres.srt")
+        }
+        note("sous-titres : \(subtitleData == nil ? "aucun" : "envoyés")\(subtitleShift == 0 ? "" : String(format: ", décalés de %+.1f s", subtitleShift))")
+        // la télé lit les sous-titres annoncés avec la vidéo : on la lui redonne, à la même position
+        await send(at: media?.isLive == true ? 0 : position)
+    }
+
+    /// Piste son : la télé ne sait pas changer de piste par DLNA ; le Mac lui envoie la vidéo avec la piste choisie.
+    public func setAudioTrack(_ index: Int) async {
+        guard var m = media, let plan, !m.isLive, pipeline != nil else { return }
+        guard var f = m.format else { return }
+        f.audioIndex = index
+        f.audioCodec = tracks.first { $0.index == index }?.codec ?? f.audioCodec
+        m.format = f
+        media = m
+        let track = tracks.first { $0.index == index }
+        let needs = track.map { !(device?.capabilities.audioCodecs.contains($0.codec) ?? true) } ?? false
+        let audio: CastPlan.AudioAction = needs ? .toAC3 : .copy
+        let video: CastPlan.VideoAction = { if case .convert(_, let v) = plan.route { return v }; return .copy }()
+        self.plan = CastPlan(route: .convert(audio: audio, video: video), mime: "video/mpeg", byteSeek: false, seekable: true,
+                             reason: "son : \(track?.label ?? "piste \(index)")")
+        note("piste son choisie : \(track?.label ?? "\(index)")")
+        await send(at: position)
+    }
 
     private var volumeTask: Task<Void, Never>?
 

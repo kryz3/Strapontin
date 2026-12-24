@@ -411,6 +411,79 @@ final class CastController: ObservableObject {
         }
     }
 
+    // MARK: sous-titres en ligne (OpenSubtitles), comme dans le lecteur du Mac
+
+    @Published private(set) var onlineResults: [SubtitleResult] = []
+    @Published private(set) var onlineSearching = false
+    @Published private(set) var onlineProblem: String?
+
+    /// Le titre en cours, pour chercher ses sous-titres (fichier de la bibliothèque ou film/épisode IPTV).
+    private var currentTitleKey: TitleKey? {
+        guard let c = context[safe: contextIndex] else { return nil }
+        if let p = c.path, let f = LibraryStore.shared.files.first(where: { $0.path == p }) { return Watch.key(of: f) }
+        if let k = c.progressKey { return Watch.title(fromStreamKey: k) }
+        return nil
+    }
+
+    func searchOnlineSubtitles() async {
+        onlineSearching = true
+        onlineProblem = nil
+        defer { onlineSearching = false }
+        guard let client = await OpenSubtitlesAccount.shared.client() else {
+            onlineProblem = "Recherche en ligne indisponible : pas de clé OpenSubtitles (Réglages › Lecture)."
+            return
+        }
+        let langs = AppSettings.shared.onlineSubLangs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        do {
+            let r: [SubtitleResult]
+            if let k = currentTitleKey {
+                r = k.kind == .tv
+                    ? try await client.search(parentTmdbId: k.tmdbId, season: k.episode?.season, episode: k.episode?.episode, languages: langs)
+                    : try await client.search(tmdbId: k.tmdbId, languages: langs)
+            } else {
+                r = try await client.search(query: session.media?.title, languages: langs)
+            }
+            onlineResults = Array(OpenSubtitlesClient.rank(r, languages: langs, videoNames: [session.media?.title ?? ""]).prefix(15))
+            if onlineResults.isEmpty { onlineProblem = "Aucun sous-titre trouvé en ligne pour ce titre." }
+        } catch {
+            onlineProblem = "Recherche en ligne impossible : \(error.localizedDescription)"
+        }
+    }
+
+    func pickOnline(_ r: SubtitleResult) async {
+        guard let client = await OpenSubtitlesAccount.shared.client() else { return }
+        do {
+            let d = try await client.download(fileId: r.id)
+            await session.setSubtitles(.downloaded(r.release), data: d.data)
+        } catch {
+            onlineProblem = "Téléchargement du sous-titre impossible : \(error.localizedDescription)"
+        }
+    }
+
+    /// Fichiers .srt à côté de la vidéo en cours.
+    var sidecarSubtitles: [URL] {
+        guard case .file(let f)? = session.media?.source else { return [] }
+        let dir = f.deletingLastPathComponent()
+        let base = f.deletingPathExtension().lastPathComponent
+        return ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+            .filter { $0.lowercased().hasSuffix(".srt") && ($0.hasPrefix(base) || $0.lowercased().contains("fr")) }
+            .sorted().map { dir.appendingPathComponent($0) }
+    }
+
+    /// Épisodes de la file d'attente (pour la liste de la télécommande).
+    var episodeList: [(index: Int, title: String, subtitle: String?, current: Bool)] {
+        guard context.count > 1, context[safe: contextIndex]?.liveEntry == nil else { return [] }
+        return context.enumerated().map { (i, c) in (i, c.media.title, c.media.subtitle, i == contextIndex) }
+    }
+
+    func jumpToEpisode(_ i: Int) {
+        guard context.indices.contains(i), let d = session.device else { return }
+        contextIndex = i
+        var m = context[i].media
+        m.startAt = 0
+        Task { await session.start(m, on: d) }
+    }
+
     // MARK: quitter
 
     /// Quitter pendant que la télé lit : on prévient, et si on quitte, la télé est arrêtée proprement (position gardée).

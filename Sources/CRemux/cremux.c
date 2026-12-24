@@ -433,3 +433,112 @@ end:
     avformat_close_input(&ic);
     return (cancel && *cancel) ? 0 : ret;
 }
+
+int cr_tracks(const char *url, const char *headers, const char *ua, cr_track *out, int max,
+              volatile int *cancel, char *err, int errlen) {
+    AVFormatContext *ic = NULL;
+    int r = open_input(&ic, url, headers, ua, 0, cancel, err, errlen);
+    if (r < 0) return r;
+    int n = 0;
+    for (unsigned i = 0; i < ic->nb_streams && n < max; i++) {
+        AVStream *st = ic->streams[i];
+        int kind = st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO ? 1 : st->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE ? 2 : 0;
+        if (!kind) continue;
+        cr_track *t = &out[n++];
+        memset(t, 0, sizeof *t);
+        t->index = (int)i;
+        t->kind = kind;
+        snprintf(t->codec, sizeof t->codec, "%s", avcodec_get_name(st->codecpar->codec_id));
+        AVDictionaryEntry *e = av_dict_get(st->metadata, "language", NULL, 0);
+        if (e) snprintf(t->language, sizeof t->language, "%s", e->value);
+        e = av_dict_get(st->metadata, "title", NULL, 0);
+        if (e) snprintf(t->title, sizeof t->title, "%s", e->value);
+        t->is_default = (st->disposition & AV_DISPOSITION_DEFAULT) ? 1 : 0;
+        t->channels = st->codecpar->ch_layout.nb_channels;
+    }
+    avformat_close_input(&ic);
+    return n;
+}
+
+int cr_extract_srt(const char *url, int index, cr_write_cb cb, void *opaque, volatile int *cancel, char *err, int errlen) {
+    AVFormatContext *ic = NULL, *oc = NULL;
+    AVIOContext *avio = NULL;
+    AVCodecContext *dec = NULL, *enc = NULL;
+    sink_t sink = {cb, opaque, 0};
+    int ret = 0;
+    int r = open_input(&ic, url, NULL, NULL, 0, cancel, err, errlen);
+    if (r < 0) return r;
+    if (index < 0 || index >= (int)ic->nb_streams || ic->streams[index]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) {
+        say(err, errlen, "%s", "piste de sous-titres introuvable"); ret = -1; goto end;
+    }
+    AVStream *in = ic->streams[index];
+    enum AVCodecID cid = in->codecpar->codec_id;
+    int copy = cid == AV_CODEC_ID_SUBRIP || cid == AV_CODEC_ID_TEXT;
+    if (!copy && cid != AV_CODEC_ID_ASS && cid != AV_CODEC_ID_SSA && cid != AV_CODEC_ID_MOV_TEXT && cid != AV_CODEC_ID_WEBVTT) {
+        say(err, errlen, "sous-titres en image (%s) : pas convertibles en texte", avcodec_get_name(cid)); ret = -1; goto end;
+    }
+    avformat_alloc_output_context2(&oc, NULL, "srt", NULL);
+    unsigned char *buf = av_malloc(16384);
+    avio = avio_alloc_context(buf, 16384, 1, &sink, NULL, write_packet, NULL);
+    oc->pb = avio; oc->flags |= AVFMT_FLAG_CUSTOM_IO;
+    AVStream *out = avformat_new_stream(oc, NULL);
+    if (copy) {
+        avcodec_parameters_copy(out->codecpar, in->codecpar);
+        out->codecpar->codec_id = AV_CODEC_ID_SUBRIP;
+        out->codecpar->codec_tag = 0;
+        out->time_base = in->time_base;
+    } else {
+        const AVCodec *dc = avcodec_find_decoder(cid), *ec = avcodec_find_encoder(AV_CODEC_ID_SUBRIP);
+        dec = avcodec_alloc_context3(dc); avcodec_parameters_to_context(dec, in->codecpar); dec->pkt_timebase = in->time_base;
+        if (avcodec_open2(dec, dc, NULL) < 0) { say(err, errlen, "%s", "sous-titres illisibles"); ret = -1; goto end; }
+        enc = avcodec_alloc_context3(ec);
+        enc->time_base = AV_TIME_BASE_Q;
+        if (dec->subtitle_header) {
+            enc->subtitle_header = av_mallocz(dec->subtitle_header_size + 1);
+            memcpy(enc->subtitle_header, dec->subtitle_header, dec->subtitle_header_size);
+            enc->subtitle_header_size = dec->subtitle_header_size;
+        }
+        if (avcodec_open2(enc, ec, NULL) < 0) { say(err, errlen, "%s", "conversion en SRT impossible"); ret = -1; goto end; }
+        avcodec_parameters_from_context(out->codecpar, enc);
+        out->time_base = AV_TIME_BASE_Q;
+    }
+    if (avformat_write_header(oc, NULL) < 0) { say(err, errlen, "%s", "SRT refusé"); ret = -1; goto end; }
+    for (unsigned i = 0; i < ic->nb_streams; i++) if ((int)i != index) ic->streams[i]->discard = AVDISCARD_ALL;
+    AVPacket *pkt = av_packet_alloc();
+    while (!(cancel && *cancel) && av_read_frame(ic, pkt) >= 0) {
+        if (pkt->stream_index != index) { av_packet_unref(pkt); continue; }
+        if (copy) {
+            av_packet_rescale_ts(pkt, in->time_base, out->time_base);
+            pkt->stream_index = 0;
+            av_interleaved_write_frame(oc, pkt);
+        } else {
+            AVSubtitle sub; int got = 0;
+            if (avcodec_decode_subtitle2(dec, &sub, &got, pkt) >= 0 && got) {
+                int64_t pts = av_rescale_q(pkt->pts, in->time_base, AV_TIME_BASE_Q);
+                uint8_t obuf[65536];
+                int sz = avcodec_encode_subtitle(enc, obuf, sizeof obuf, &sub);
+                if (sz > 0) {
+                    AVPacket *op = av_packet_alloc();
+                    av_new_packet(op, sz); memcpy(op->data, obuf, sz);
+                    op->pts = op->dts = pts + av_rescale_q(sub.start_display_time, (AVRational){1, 1000}, AV_TIME_BASE_Q);
+                    op->duration = av_rescale_q(sub.end_display_time - sub.start_display_time, (AVRational){1, 1000}, AV_TIME_BASE_Q);
+                    if (op->duration <= 0) op->duration = av_rescale_q(pkt->duration, in->time_base, AV_TIME_BASE_Q);
+                    op->stream_index = 0;
+                    av_interleaved_write_frame(oc, op);
+                    av_packet_free(&op);
+                }
+                avsubtitle_free(&sub);
+            }
+        }
+        av_packet_unref(pkt);
+    }
+    av_packet_free(&pkt);
+    av_write_trailer(oc);
+end:
+    avcodec_free_context(&dec);
+    avcodec_free_context(&enc);
+    if (avio) { avio_flush(avio); av_freep(&avio->buffer); avio_context_free(&avio); }
+    if (oc) avformat_free_context(oc);
+    avformat_close_input(&ic);
+    return ret;
+}

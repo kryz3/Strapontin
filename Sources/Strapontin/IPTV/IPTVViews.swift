@@ -602,14 +602,17 @@ private struct PlaylistEditor: View {
 
     /// Adresse de playlist d'un compte Xtream (get.php), identifiants encodés.
     private var xtreamSource: String? {
-        var s = server.trimmingCharacters(in: .whitespaces)
-        guard !s.isEmpty, !username.isEmpty, !password.isEmpty else { return nil }
-        if !s.contains("://") { s = "http://" + s }
-        while s.hasSuffix("/") { s.removeLast() }
-        guard var c = URLComponents(string: s + "/get.php") else { return nil }
-        c.queryItems = [.init(name: "username", value: username), .init(name: "password", value: password),
-                        .init(name: "type", value: "m3u_plus"), .init(name: "output", value: "ts")]
-        return c.url?.absoluteString
+        if case .success(let s) = XtreamForm.source(server: server, username: username, password: password) { return s }
+        return nil
+    }
+
+    /// Pourquoi « Enregistrer » est grisé, dit sous le formulaire.
+    private var missingReason: String? {
+        if xtream {
+            if case .failure(let p) = XtreamForm.source(server: server, username: username, password: password) { return p.text }
+            return nil
+        }
+        return playlist.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Il manque l'adresse de la playlist (ou un fichier)." : nil
     }
 
     var body: some View {
@@ -622,6 +625,10 @@ private struct PlaylistEditor: View {
             .pickerStyle(.segmented)
             if xtream {
                 TextField("Serveur", text: $server, prompt: Text("http://serveur:port"))
+                    // une adresse complète collée ici (…get.php?username=…&password=…) : décomposée toute seule
+                    .onChange(of: server) { _, v in
+                        if let x = XtreamForm.split(v) { server = x.server; username = x.username; password = x.password }
+                    }
                 TextField("Identifiant", text: $username)
                 SecureField("Mot de passe", text: $password)
             } else {
@@ -640,15 +647,20 @@ private struct PlaylistEditor: View {
                 TextField("Page d'origine", text: $playlist.referer)
             }
             Stepper("Rafraîchir toutes les \(playlist.refreshHours) h", value: $playlist.refreshHours, in: 1...72)
+            if let why = missingReason {
+                Label { Text(why).foregroundStyle(.primary) } icon: { Image(systemName: "info.circle").foregroundStyle(.secondary) }
+                    .font(.system(size: 12))
+            }
             HStack {
                 Spacer()
                 Button("Annuler") { dismiss() }
                 Button("Enregistrer") {
                     if xtream, let src = xtreamSource { playlist.source = src }
+                    playlist.source = playlist.source.trimmingCharacters(in: .whitespacesAndNewlines)
                     save(playlist); dismiss()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(xtream ? xtreamSource == nil : playlist.source.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(missingReason != nil)
             }
         }
         .formStyle(.grouped)
