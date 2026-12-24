@@ -524,6 +524,8 @@ int cr_extract_srt(const char *url, int index, cr_write_cb cb, void *opaque, vol
                     op->duration = av_rescale_q(sub.end_display_time - sub.start_display_time, (AVRational){1, 1000}, AV_TIME_BASE_Q);
                     if (op->duration <= 0) op->duration = av_rescale_q(pkt->duration, in->time_base, AV_TIME_BASE_Q);
                     op->stream_index = 0;
+                    // le muxeur SRT a pu changer la base de temps à l'ouverture (1/1000)
+                    av_packet_rescale_ts(op, AV_TIME_BASE_Q, out->time_base);
                     av_interleaved_write_frame(oc, op);
                     av_packet_free(&op);
                 }

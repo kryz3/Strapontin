@@ -271,3 +271,19 @@ final class StubPipeline: MediaPipeline, @unchecked Sendable {
         }
     }
 }
+
+/// Le cœur appelle les pistes à travers le protocole : la vraie implémentation doit être celle appelée.
+final class PipelineDispatchTests: XCTestCase {
+    struct Fake: MediaPipeline {
+        func probe(_ source: CastMedia.Source, audioIndex: Int?) async throws -> MediaFormat { MediaFormat(container: "mkv", videoCodec: "h264", audioCodec: "aac") }
+        func convert(_ source: CastMedia.Source, start: Double, audio: CastPlan.AudioAction, video: CastPlan.VideoAction,
+                     audioIndex: Int?, into sink: StreamSink) async throws {}
+        func tracks(_ source: CastMedia.Source) async throws -> [MediaTrack] { [MediaTrack(index: 2, kind: .subtitle, codec: "subrip", language: "fre", title: nil, isDefault: false)] }
+        func subtitleSRT(_ source: CastMedia.Source, index: Int) async throws -> Data { Data("1\n".utf8) }
+    }
+    func testTracksGoThroughTheRealImplementation() async throws {
+        let p: MediaPipeline = Fake()
+        let t = try await p.tracks(.file(URL(fileURLWithPath: "/x.mkv")))
+        XCTAssertEqual(t.map(\.index), [2])
+    }
+}

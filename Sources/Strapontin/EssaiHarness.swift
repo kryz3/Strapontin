@@ -162,9 +162,17 @@ final class EssaiHarness: ObservableObject {
                 case "suivant": await s.step(1)
                 case "precedent": await s.step(-1)
                 case "stop": await s.stop()
+                case "st": await s.setSubtitles(p[1] == "non" ? .none : .embedded(Int(p[1]) ?? 0))   // st:<piste>|non
+                case "st-fichier": await s.setSubtitles(.file(URL(fileURLWithPath: p.dropFirst().joined(separator: ":"))))
+                case "decale": await s.shiftSubtitles(by: Double(p[1]) ?? 0.5)
+                case "son": await s.setAudioTrack(Int(p[1]) ?? 1)
+                case "pistes": print("ESSAI pistes", s.tracks.map { "\($0.index):\($0.kind == .audio ? "son" : "st"):\($0.label)" }); fflush(stdout)
                 default: break
                 }
             }
+        case "vue-telecommande":   // vue-telecommande:<chemin.png> : la fenêtre de la télécommande en cours
+            if let w = NSApp.windows.first(where: { $0.title == "Télécommande" }) { snapshot(w, to: arg) }
+            else { print("ESSAI pas de télécommande ouverte"); fflush(stdout) }
         case "vue-cast":   // vue-cast:<chemin.png> : la liste des télés, rendue pour la capture
             let host = NSHostingView(rootView: CastPicker { _ in }.frame(width: 340, height: 260).background(Color(nsColor: .windowBackgroundColor)))
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 260), styleMask: [.titled], backing: .buffered, defer: false)

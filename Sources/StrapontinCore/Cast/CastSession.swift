@@ -291,8 +291,9 @@ public final class CastSession: ObservableObject {
             fail(map(error)); return
         }
         guard gen == generation else { return }
-        // fichier servi tel quel : la position de reprise est demandée quand la télé lit vraiment (pas pour quelques secondes)
-        pendingSeek = plan.byteSeek && start > 30 ? start : nil
+        // fichier servi tel quel : la position de reprise est demandée quand la télé lit vraiment. Un renvoi en cours de
+        // lecture (sous-titres, piste son) reprend même à quelques secondes (vu sur la QLED : la mire repartait de zéro).
+        pendingSeek = plan.byteSeek && start > (previous == nil ? 30 : 3) ? start : nil
         sawPlaying = false
         seenOurURI = false
         lastState = nil
@@ -612,6 +613,7 @@ public final class CastSession: ObservableObject {
         case .embedded(let i):
             guard let pipeline else { return }
             do { srt = try await pipeline.subtitleSRT(media.source, index: i) } catch {
+                note("sous-titres de la piste \(i) impossibles : \(error.localizedDescription)")
                 say("Sous-titres impossibles à envoyer : \(error.localizedDescription)"); return
             }
         }

@@ -276,6 +276,10 @@ public protocol MediaPipeline: Sendable {
     /// Écrit le MPEG-TS dans `sink` jusqu'à la fin, l'annulation, ou le raccrochage de la télé.
     func convert(_ source: CastMedia.Source, start: Double, audio: CastPlan.AudioAction, video: CastPlan.VideoAction,
                  audioIndex: Int?, into sink: StreamSink) async throws
+    /// Pistes son et sous-titres du fichier (exigées ici, pas seulement en extension : sinon l'appel passe par la
+    /// version vide de l'extension — vu sur la QLED, la télécommande ne voyait aucune piste).
+    func tracks(_ source: CastMedia.Source) async throws -> [MediaTrack]
+    func subtitleSRT(_ source: CastMedia.Source, index: Int) async throws -> Data
 }
 
 /// Une piste du fichier (son ou sous-titres), à choisir depuis la télécommande.
