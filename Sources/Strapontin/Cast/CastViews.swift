@@ -52,6 +52,12 @@ struct CastPicker: View {
             if let w = cast.waking {
                 Label("Allumage de \(w)…", systemImage: "power").font(.system(size: 12)).foregroundStyle(.secondary)
             }
+            if cast.localNetworkBlocked {
+                Button("Ouvrir le réglage Réseau local") {
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!)
+                }
+                .buttonStyle(.borderedProminent)
+            }
             if let p = cast.scanProblem {
                 Label { Text(p).foregroundStyle(.primary) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                     .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
@@ -91,6 +97,16 @@ struct CastRemoteView: View {
                 }
             } else {
                 Text("Rien en cours sur la télé").foregroundStyle(.secondary)
+                // un envoi qui n'a pas pu partir : dit ici, jamais en silence
+                if let p = cast.scanProblem {
+                    Label { Text(p).foregroundStyle(.primary) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                        .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                    if cast.localNetworkBlocked {
+                        Button("Ouvrir le réglage Réseau local") {
+                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!)
+                        }.buttonStyle(.borderedProminent)
+                    }
+                }
             }
             status
             progress

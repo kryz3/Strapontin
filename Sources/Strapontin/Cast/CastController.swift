@@ -12,6 +12,8 @@ final class CastController: ObservableObject {
     let session: CastSession
     @Published private(set) var devices: [CastDevice] = []
     @Published private(set) var scanning = false
+    /// macOS bloque l'accès au réseau local (le panneau propose d'ouvrir le réglage).
+    @Published private(set) var localNetworkBlocked = false
     /// Télés vues sur le réseau (annonce AirPlay) qui ne répondent pas encore : on réessaie toutes les 5 s pendant
     /// 2 min (une Samsung peut mettre longtemps à rouvrir ses services après l'allumage de l'écran).
     @Published private(set) var awaiting: Set<String> = []
@@ -146,6 +148,14 @@ final class CastController: ObservableObject {
         if !box.all.contains(where: { !$0.standby }) {
             scanProblem = devices.isEmpty ? CastError.noDeviceFound.localizedDescription
                 : "Aucune télé n'a répondu sur le réseau. Allume-la (elle doit être sur le même wifi que le Mac), puis ↻."
+            // rien vu : peut-être macOS qui bloque l'accès au réseau local (demande sans réponse, ou refusée)
+            if !EssaiHarness.enabled || ProcessInfo.processInfo.environment["STRAPONTIN_ESSAI_SSDP"] == nil,
+               await LocalNetworkAccess.check() == .denied {
+                localNetworkBlocked = true
+                scanProblem = CastError.localNetworkDenied.localizedDescription
+            }
+        } else {
+            localNetworkBlocked = false
         }
         scanning = false
         followSleepers()
@@ -207,6 +217,8 @@ final class CastController: ObservableObject {
     }
 
     private func start(_ m: CastMedia, on device: CastDevice) {
+        // chaque « Envoyer » est noté, même s'il échoue avant d'atteindre la télé
+        CastSession.log?("clic Envoyer : « \(m.title) » → \(device.name) (\(device.host.isEmpty ? "adresse inconnue" : device.host))\(device.standby ? ", télé qui ne répond pas encore" : "")")
         lastDeviceID = device.id
         UserDefaults.standard.set(device.id, forKey: "castLastDevice")
         guard device.standby else {
@@ -219,6 +231,7 @@ final class CastController: ObservableObject {
         openRemote()
         Task {
             guard let awake = await wakeAndWait(device) else {
+                CastSession.log?("\(device.name) n'a pas répondu en 40 s : rien envoyé")
                 waking = nil
                 scanProblem = "\(device.name) ne s'est pas allumée (ou n'accepte pas l'allumage à distance) : allume-la avec sa télécommande, puis réessaie."
                 return
