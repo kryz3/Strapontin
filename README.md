@@ -68,6 +68,9 @@ Metadata (posters, synopses, cast, episodes) comes from [TMDb](https://www.themo
 - **Live**: channels grouped by country and theme, cleaned-up names ("FR| CANAL+ SPORT ᴴᴰ" → Canal+ Sport),
   HD / Full HD / 4K variants grouped with a quality choice, fuzzy search, favourites, zapping ↑ ↓, current
   programme and grid guide; a player that recovers by itself when the stream freezes or drops.
+- **Watch on the TV** (DLNA cast, tested on Samsung TVs): TVs found by themselves, files sent as they are or
+  converted by the Mac when the TV can't read them (DTS → AC3, H.264), live channels relayed; a remote with
+  play/pause/seek/volume, next episode, subtitles (embedded, file or online), audio track and episode list.
 - The provider's films and series: "Watch by streaming" on the title's TMDb page, with a choice of version
   (French dub, French subtitles, 4K…).
 

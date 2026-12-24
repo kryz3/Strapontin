@@ -5,6 +5,27 @@ La section d'une version sert de notes à sa release GitHub.
 
 ## [Non publié]
 
+## [0.1.8] - 2026-12-24
+
+- **Regarder sur la télé** (cast DLNA, testé sur des Samsung) : bouton télé dans le lecteur, sur les fiches, les
+  épisodes et les chaînes ; télés trouvées toutes seules (recherche relancée à l'ouverture du bouton), allumage des
+  Samsung en veille. Fichiers envoyés tels quels quand la télé sait les lire, sinon recoupés par le Mac (son DTS → AC3,
+  image réencodée en H.264) ; chaînes en direct relayées sans connexion de plus chez le fournisseur.
+- **Télécommande** : lecture, pause, avance, volume, épisode suivant, et ce qui se passe vraiment sur la télé
+  (chargement, pause ou arrêt faits sur la télé, autre source) ; sous-titres (ceux de la vidéo, un fichier, ou en
+  ligne, décalage Z / X), piste son, liste des épisodes ; ce que la télé ne sait pas faire est dit, pas caché.
+  Arrêt propre en quittant, le Mac reste éveillé pendant le cast, accès réseau local bloqué par macOS détecté.
+- **En direct** : programmes quel que soit le fournisseur (guide annoncé par la playlist, sinon celui du compte,
+  complété par le guide public [XML TV Fr](https://github.com/racacax/XML-TV-Fr), rapproché par nom de chaîne) ;
+  « Programmes indisponibles » dit quand il n'y a aucun guide.
+- **Ouverture d'une chaîne ou d'un film** affichée tout de suite, et l'échec dit avec sa cause (serveur muet,
+  compte refusé…), Réessayer et Chaîne suivante, au lieu de réessais en boucle sans rien dire.
+- **Catalogue IPTV** : films et séries chargés en une requête par liste (quelques secondes au lieu de minutes), avec
+  un pourcentage ; formulaire de compte qui dit ce qui manque, retours à la ligne collés ignorés, adresse complète
+  collée découpée toute seule.
+- **Sources plus fiables** : sites protégés ouverts sans outil externe, DNS de secours, vrai nom des fichiers et des
+  versions, seuls les sites vérifiés proposés ; erreurs visibles avec leur vraie cause et quoi faire.
+
 ## [0.1.7] - 2026-12-13
 
 - **Plusieurs sources de téléchargement** : toutes interrogées ensemble, les autres prennent le relais quand l'une
