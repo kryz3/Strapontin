@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Tout ce qui n'est pas de l'interface : bibliothèque, téléchargements, IPTV, lecteur, mises à jour.
+       En net10.0 pour être testé hors de Windows ; l'app WinUI n'y ajoute que les vues. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Strapontin.Services</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Strapontin.Services.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Strapontin.Core\Strapontin.Core.csproj" />
+    <ProjectReference Include="..\Strapontin.Mpv\Strapontin.Mpv.csproj" />
+  </ItemGroup>
+</Project>
