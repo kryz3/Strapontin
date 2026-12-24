@@ -90,10 +90,6 @@ struct CastRemoteView: View {
                     if let p = session.plan {
                         Text(p.reason).font(.system(size: 11)).foregroundStyle(.tertiary)
                     }
-                    if let sub = m.subtitleFile, session.device?.capabilities.subtitles != CastCapabilities.SubtitleSupport.none {
-                        Label("Sous-titres envoyés : \(sub.lastPathComponent)", systemImage: "captions.bubble")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
                 }
             } else {
                 Text("Rien en cours sur la télé").foregroundStyle(.secondary)
@@ -112,6 +108,8 @@ struct CastRemoteView: View {
             progress
             transport
             volume
+            if session.media != nil { tracksPanel }
+            if !cast.episodeList.isEmpty { episodesPanel }
             samsungKeys
             Spacer(minLength: 0)
         }
@@ -282,6 +280,136 @@ struct CastRemoteView: View {
     }
 
     /// Raccourcis clavier de la fenêtre.
+    // MARK: sous-titres, son, épisodes (comme dans le lecteur du Mac ; ce que la télé ne sait pas faire est dit, pas caché)
+
+    @State private var showOnline = false
+    @State private var showEpisodes = false
+
+    private var subtitleLabel: String {
+        switch session.subtitleChoice {
+        case .none: return "Aucun"
+        case .file(let u): return u.lastPathComponent
+        case .downloaded(let r): return r
+        case .embedded(let i): return session.tracks.first { $0.index == i }?.label ?? "Piste \(i)"
+        }
+    }
+
+    private var tracksPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "captions.bubble").frame(width: 18)
+                Menu {
+                    Button("Aucun") { Task { await session.setSubtitles(.none) } }
+                    let subs = session.tracks.filter { $0.kind == .subtitle }
+                    if !subs.isEmpty {
+                        Section("Dans la vidéo") {
+                            ForEach(subs) { t in
+                                Button(t.label + (t.isText ? "" : " (image : pas envoyable)")) { Task { await session.setSubtitles(.embedded(t.index)) } }
+                                    .disabled(!t.isText)
+                            }
+                        }
+                    }
+                    let side = cast.sidecarSubtitles
+                    if !side.isEmpty {
+                        Section("À côté du fichier") {
+                            ForEach(side, id: \.self) { u in Button(u.lastPathComponent) { Task { await session.setSubtitles(.file(u)) } } }
+                        }
+                    }
+                    Divider()
+                    Button("Chercher en ligne…") { showOnline = true; Task { await cast.searchOnlineSubtitles() } }
+                    Button("Choisir un fichier…") {
+                        let panel = NSOpenPanel()
+                        panel.allowedContentTypes = [.init(filenameExtension: "srt")!]
+                        if panel.runModal() == .OK, let u = panel.url { Task { await session.setSubtitles(.file(u)) } }
+                    }
+                } label: { Text("Sous-titres : \(subtitleLabel)").lineLimit(1) }
+                .disabled(session.subtitlesUnavailable != nil)
+                if session.subtitleChoice != .none {
+                    Button { Task { await session.shiftSubtitles(by: -0.5) } } label: { Text("Z") }.help("Sous-titres 0,5 s plus tôt")
+                    Button { Task { await session.shiftSubtitles(by: 0.5) } } label: { Text("X") }.help("Sous-titres 0,5 s plus tard")
+                    if session.subtitleShift != 0 {
+                        Text(String(format: "%+.1f s", session.subtitleShift)).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let why = session.subtitlesUnavailable {
+                Text("Sous-titres indisponibles : \(why).").font(.system(size: 11)).foregroundStyle(.secondary)
+            } else if session.subtitleChoice != .none {
+                Text("La télé les reçoit avec la vidéo, qui reprend au même endroit à chaque changement.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.wave.2").frame(width: 18)
+                let audios = session.tracks.filter { $0.kind == .audio }
+                Menu {
+                    ForEach(audios) { t in
+                        Button((t.index == session.media?.format?.audioIndex ? "✓ " : "") + t.label) { Task { await session.setAudioTrack(t.index) } }
+                    }
+                } label: {
+                    Text("Son : " + (audios.first { $0.index == session.media?.format?.audioIndex }?.label ?? audios.first(where: \.isDefault)?.label ?? "piste par défaut")).lineLimit(1)
+                }
+                .disabled(audios.count < 2 || session.media?.isLive == true)
+            }
+            if session.media?.isLive == true {
+                Text("Son : une chaîne en direct garde sa piste son.").font(.system(size: 11)).foregroundStyle(.secondary)
+            } else if session.tracks.filter({ $0.kind == .audio }).count < 2, !session.tracks.isEmpty {
+                Text("Son : une seule piste dans cette vidéo.").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+        .font(.system(size: 13))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .popover(isPresented: $showOnline, arrowEdge: .bottom) { onlinePicker }
+    }
+
+    private var onlinePicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Sous-titres en ligne").font(.headline)
+            if cast.onlineSearching { ProgressView().controlSize(.small) }
+            if let p = cast.onlineProblem { Text(p).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(cast.onlineResults) { r in
+                        Button {
+                            showOnline = false
+                            Task { await cast.pickOnline(r) }
+                        } label: {
+                            HStack {
+                                Text(r.language.uppercased()).font(.system(size: 11, weight: .bold)).frame(width: 26)
+                                Text(r.release).lineLimit(1)
+                                Spacer()
+                                if r.hashMatch { Image(systemName: "checkmark.seal").help("Fait pour ce fichier précis") }
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }.frame(maxHeight: 260)
+        }
+        .padding(14)
+        .frame(width: 380)
+    }
+
+    private var episodesPanel: some View {
+        DisclosureGroup(isExpanded: $showEpisodes) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(cast.episodeList, id: \.index) { e in
+                    Button { cast.jumpToEpisode(e.index) } label: {
+                        HStack {
+                            Image(systemName: e.current ? "play.fill" : "circle").font(.system(size: 9)).frame(width: 14)
+                            Text(e.subtitle.map { "\($0) · \(e.title)" } ?? e.title).lineLimit(1)
+                            Spacer()
+                        }.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .fontWeight(e.current ? .semibold : .regular)
+                    .disabled(e.current)
+                }
+            }.padding(.top, 4)
+        } label: {
+            Label("Épisodes (\(cast.episodeList.count))", systemImage: "list.bullet")
+        }
+        .font(.system(size: 13))
+    }
+
     private var shortcuts: some View {
         Group {
             Button("") { Task { await session.togglePause() } }.keyboardShortcut(.space, modifiers: [])
