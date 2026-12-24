@@ -44,7 +44,23 @@ extension PlayerController {
         }
     }
 
+    /// Échec avant que la fenêtre du lecteur existe : dit dans la bibliothèque (sinon personne ne le voit).
+    func surfaceFailureIfHidden() {
+        guard window == nil, !closing else { return }
+        if let live = model.live, live.failed {
+            PlaybackNotice.shared.failed("\(live.name) ne répond pas", live.failureReason
+                                            ?? "Plusieurs reconnexions ont échoué. La chaîne est peut-être coupée chez le fournisseur.",
+                                         retry: { [weak self] in self?.retryLive() }, zap: { [weak self] in self?.zap(1) },
+                                         cancel: { [weak self] in self?.close() })
+        } else if let f = model.playFailure, f.reason != "Recherche de la cause…" {
+            PlaybackNotice.shared.failed("Lecture impossible : \(f.title)", f.reason,
+                                         retry: f.canRetry ? { [weak self] in self?.retryPlayback() } : nil,
+                                         cancel: { [weak self] in self?.close() })
+        }
+    }
+
     func updateLiveDisplay() {
+        defer { surfaceFailureIfHidden() }
         guard index < queue.count, let live = queue[index].live else { model.live = nil; return }
         let e = live.entry
         let nn = IPTVStore.shared.nowNext(e)
@@ -198,6 +214,7 @@ extension PlayerController {
             guard let self, self.index < self.queue.count, self.queue[self.index].path == item.path else { return }
             self.queue[self.index].start = position
             self.model.playFailure = PlayFailure(title: item.title, reason: why.text, canRetry: why.retry)
+            self.surfaceFailureIfHidden()
         }
     }
 

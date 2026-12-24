@@ -342,6 +342,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
         // en bibliothèque, mpv remplace l'icône du Dock par la sienne : on remet celle de l'app
         NSApp.applicationIconImage = nil
         updateTitle()
+        PlaybackNotice.shared.clear()
         if EssaiHarness.enabled { EssaiHarness.conceal(w); return }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -371,6 +372,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
         ownsWindow = true
         install(in: w)
         updateTitle()
+        PlaybackNotice.shared.clear()
         if EssaiHarness.enabled {
             EssaiHarness.conceal(w)
             w.orderBack(nil)
@@ -418,6 +420,8 @@ final class PlayerController: NSObject, NSWindowDelegate {
         model.next = nil
         model.title = item.title
         model.subtitle = item.subtitle
+        // pas encore de fenêtre (elle vient avec la première image) : on montre l'ouverture dans la bibliothèque
+        if window == nil { PlaybackNotice.shared.connecting(item.title) { [weak self] in self?.close() } }
         model.position = 0
         model.duration = 0
         model.info = nil
@@ -846,6 +850,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
     func close() {
         guard !closing else { return }
         closing = true
+        if window == nil, PlaybackNotice.shared.notice?.failed != true { PlaybackNotice.shared.clear() }
         saveProgress()
         finishedCurrent = true
         idleTimer?.invalidate()

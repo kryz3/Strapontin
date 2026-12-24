@@ -56,6 +56,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.backdrop)
                 .overlay(alignment: .top) { TopScrim() }
+                .overlay(alignment: .top) { PlaybackNoticeBanner().animation(.easeOut(duration: 0.2), value: PlaybackNotice.shared.notice) }
                 .withoutScrollEdgeBand()
                 .navigationDestination(for: String.self) { id in
                     // l'image va jusqu'au bord, sous la barre d'outils, comme à l'accueil
