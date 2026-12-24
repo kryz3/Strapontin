@@ -71,7 +71,7 @@ public actor TransmissionClient: TorrentClient {
 
     public func torrents() async throws -> [Torrent] {
         let fields = ["hashString", "name", "percentDone", "status", "rateDownload", "eta", "sizeWhenDone",
-                      "downloadDir", "addedDate", "error", "isFinished"]
+                      "downloadDir", "addedDate", "error", "errorString", "isFinished"]
         let list = try await call("torrent-get", ["fields": fields])["torrents"] as? [[String: Any]] ?? []
         func i64(_ v: Any?) -> Int64 { (v as? NSNumber)?.int64Value ?? 0 }
         return list.map { t in
@@ -83,13 +83,16 @@ public actor TransmissionClient: TorrentClient {
                                              rate: i64(t["rateDownload"]), error: Int(i64(t["error"]))),
                            dlspeed: i64(t["rateDownload"]), eta: max(0, i64(t["eta"])), size: i64(t["sizeWhenDone"]),
                            savePath: dir, contentPath: dir.isEmpty ? name : (dir as NSString).appendingPathComponent(name),
-                           addedOn: (t["addedDate"] as? NSNumber)?.doubleValue ?? 0)
+                           addedOn: (t["addedDate"] as? NSNumber)?.doubleValue ?? 0,
+                           problem: DownloadProblem.transmission(code: Int(i64(t["error"])), text: t["errorString"] as? String ?? "",
+                                                                 downloadDir: dir))
         }
     }
 
     /// États Transmission traduits dans le vocabulaire de qBittorrent, que `Torrent` sait déjà afficher.
     static func state(status: Int, progress: Double, rate: Int64, error: Int) -> String {
         if error == 3 { return "error" }   // 3 = erreur locale (disque plein, droits…)
+        if error == 2 { return "error" }   // 2 = le tracker refuse le torrent
         switch status {
         case 0: return progress >= 1 ? "stoppedUP" : "stoppedDL"
         case 1, 2: return "checkingDL"

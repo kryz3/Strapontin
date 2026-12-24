@@ -47,7 +47,7 @@ public final class OpenSubtitlesClient: @unchecked Sendable {
         public var errorDescription: String? {
             switch self {
             case .http(401), .http(403): return "clé ou connexion OpenSubtitles refusée"
-            case .http(let c): return "OpenSubtitles a répondu \(c)"
+            case .http(let c): return "OpenSubtitles répond \(c) (\(NetworkReason.http(c)))"
             case .quota(let d):
                 guard let d else { return "quota OpenSubtitles atteint pour aujourd'hui" }
                 let f = DateFormatter(); f.dateFormat = "HH:mm"

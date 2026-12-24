@@ -209,7 +209,7 @@ final class ForYouModel: ObservableObject {
                 }
             } catch {
                 downloadState[card.id] = nil
-                self.error = error.localizedDescription
+                self.error = NetworkReason.message(error)
             }
         }
     }

@@ -23,9 +23,81 @@ public struct XtreamAccount: Hashable, Sendable {
         return c?.url
     }
 
+    /// Le guide des programmes du compte (XMLTV), quand la playlist n'en annonce pas d'autre.
+    public var guideURL: String? {
+        var c = URLComponents(string: base + "/xmltv.php")
+        c?.queryItems = [URLQueryItem(name: "username", value: username), URLQueryItem(name: "password", value: password)]
+        return c?.url?.absoluteString
+    }
+
     public func liveURL(_ id: Int, ext: String = "ts") -> String { "\(base)/live/\(username)/\(password)/\(id).\(ext)" }
     public func movieURL(_ id: Int, ext: String) -> String { "\(base)/movie/\(username)/\(password)/\(id).\(ext)" }
     public func episodeURL(_ id: String, ext: String) -> String { "\(base)/series/\(username)/\(password)/\(id).\(ext)" }
+}
+
+extension XtreamAccount {
+    /// Le compte d'une adresse de flux Xtream (`/live/<id>/<mdp>/123.ts`, `/movie/…`, `/series/…`).
+    public static func from(streamURL: String) -> XtreamAccount? {
+        guard let c = URLComponents(string: streamURL), let scheme = c.scheme, let host = c.host else { return nil }
+        let parts = c.path.split(separator: "/").map(String.init)
+        guard parts.count >= 4, ["live", "movie", "series"].contains(parts[parts.count - 4]) else { return nil }
+        return XtreamAccount(base: "\(scheme)://\(host)" + (c.port.map { ":\($0)" } ?? ""),
+                             username: parts[parts.count - 3], password: parts[parts.count - 2])
+    }
+
+    /// L'adresse qui donne l'état du compte (`player_api.php` sans action).
+    public var statusURL: URL? {
+        var c = URLComponents(string: base + "/player_api.php")
+        c?.queryItems = [URLQueryItem(name: "username", value: username), URLQueryItem(name: "password", value: password)]
+        return c?.url
+    }
+}
+
+/// L'état d'un abonnement Xtream (`user_info` de `player_api.php`) : expiré, suspendu, connexions…
+public struct XtreamAccountStatus: Equatable, Sendable {
+    public var authenticated: Bool
+    public var status: String
+    public var expires: Date?
+    public var activeConnections: Int?
+    public var maxConnections: Int?
+
+    public init(authenticated: Bool, status: String, expires: Date?, activeConnections: Int?, maxConnections: Int?) {
+        self.authenticated = authenticated; self.status = status; self.expires = expires
+        self.activeConnections = activeConnections; self.maxConnections = maxConnections
+    }
+
+    public static func parse(_ data: Data) -> XtreamAccountStatus? {
+        guard let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let info = j["user_info"] as? [String: Any] else { return nil }
+        return XtreamAccountStatus(authenticated: XtreamParser.int(info["auth"]) == 1,
+                                   status: (info["status"] as? String) ?? "",
+                                   expires: XtreamParser.double(info["exp_date"]).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil },
+                                   activeConnections: XtreamParser.int(info["active_cons"]),
+                                   maxConnections: XtreamParser.int(info["max_connections"]))
+    }
+
+    /// Ce qui empêche de regarder, en clair ; nil si le compte est utilisable.
+    /// `countConnections` : seulement quand un flux vient d'être refusé (sinon ce lecteur peut être la connexion comptée).
+    public func problem(now: Date = Date(), timeZone: TimeZone = .current, countConnections: Bool = true) -> String? {
+        guard authenticated else { return "Identifiants IPTV refusés par le serveur : vérifie l'adresse de la playlist." }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "fr_FR")
+        f.timeZone = timeZone
+        f.dateFormat = "dd/MM/yyyy"
+        switch status.lowercased() {
+        case "expired":
+            return "Abonnement IPTV expiré" + (expires.map { " le \(f.string(from: $0))" } ?? "") + " : renouvelle-le chez ton fournisseur."
+        case "banned": return "Compte IPTV suspendu par le fournisseur (statut « Banned »)."
+        case "disabled": return "Compte IPTV désactivé par le fournisseur (statut « Disabled »)."
+        case "active", "":
+            if let e = expires, e < now { return "Abonnement IPTV expiré le \(f.string(from: e)) : renouvelle-le chez ton fournisseur." }
+            if countConnections, let a = activeConnections, let m = maxConnections, m > 0, a >= m {
+                return "Nombre maximal de connexions atteint (\(a)/\(m)) : un autre appareil regarde déjà avec ce compte."
+            }
+            return nil
+        default: return "Compte IPTV refusé par le serveur (statut « \(status) »)."
+        }
+    }
 }
 
 /// Un film ou une série du catalogue à la demande.
@@ -118,6 +190,38 @@ public enum XtreamParser {
     }
 
     /// get_vod_streams / get_series : l'index léger des films et séries (pas d'adresse, rebâtie à la lecture).
+    /// Une entrée de get_vod_streams / get_series, champs utiles seulement (les serveurs mettent nombres ou textes).
+    struct LeanVOD: Decodable {
+        struct Flex: Decodable {
+            var int: Int?; var text: String?
+            init(from d: Decoder) throws {
+                let c = try d.singleValueContainer()
+                if let i = try? c.decode(Int.self) { int = i; text = String(i) }
+                else if let s = try? c.decode(String.self) { text = s; int = Int(s.trimmingCharacters(in: .whitespaces)) }
+                else if let x = try? c.decode(Double.self) { int = Int(x); text = String(x) }
+            }
+        }
+        var stream_id: Flex?; var series_id: Flex?; var name: Flex?; var container_extension: Flex?
+        var year: Flex?; var releaseDate: Flex?; var cover: Flex?; var stream_icon: Flex?; var tmdb: Flex?; var tmdb_id: Flex?
+    }
+    /// Lecture légère d'une liste entière (dizaines de milliers de titres) : décodage direct des seuls champs utiles,
+    /// sans l'arbre complet de JSONSerialization (qui faisait monter l'app à plus d'un Go). Nil si ce n'est pas une liste.
+    public static func vodRefsLean(_ data: Data, kind: IPTVKind) -> [VODRef]? {
+        struct Item: Decodable {
+            var v: LeanVOD?
+            init(from d: Decoder) throws { v = try? LeanVOD(from: d) }
+        }
+        guard let list = try? JSONDecoder().decode([Item].self, from: data) else { return nil }
+        return list.compactMap { it in
+            guard let m = it.v, let id = (kind == .series ? m.series_id : m.stream_id)?.int, let name = m.name?.text else { return nil }
+            let ext = m.container_extension?.text.flatMap { $0.isEmpty ? nil : $0 }
+            let year = m.year?.int ?? m.releaseDate?.text.flatMap { Int($0.prefix(4)) }
+            let poster = (kind == .series ? m.cover : m.stream_icon)?.text.flatMap { $0.isEmpty ? nil : $0 }
+            return VODRef(id: "x\(kind == .series ? "s" : "m")\(id)", kind: kind, name: name, tmdb: m.tmdb?.int ?? m.tmdb_id?.int,
+                          stream: id, ext: ext, poster: poster, year: year.flatMap { (1900...2099).contains($0) ? $0 : nil })
+        }
+    }
+
     public static func vodRefs(_ data: Data, kind: IPTVKind) -> [VODRef] {
         let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []
         return list.compactMap { m in

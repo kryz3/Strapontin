@@ -21,6 +21,10 @@ protocol PlayerActions: AnyObject {
     func zapBack()
     func toggleFavoriteChannel()
     func retryLive()
+    func retryPlayback()
+    func close()
+    /// Envoyer ce qu'on regarde à une télé (le lecteur du Mac se ferme).
+    func castTo(_ device: CastDevice)
     /// Direct : changer de qualité (variante de la chaîne).
     func selectQuality(_ variantID: String)
     /// Film ou épisode en streaming : changer de version (VF, VOSTFR, 4K…) à la même position.
@@ -68,6 +72,8 @@ struct PlayerControlsView: View {
     @ObservedObject var model: PlayerModel
     let actions: PlayerActions
     @State private var showTracks = false
+    /// Panneau « Regarder sur la télé » ouvert : les contrôles restent affichés (sinon il se fermait avec eux).
+    @State private var showCast = false
 
     var body: some View {
         ZStack {
@@ -76,7 +82,7 @@ struct PlayerControlsView: View {
                 .onTapGesture(count: 2) { actions.toggleFullScreen() }
                 .onTapGesture { actions.togglePause() }
 
-            if model.controlsVisible || showTracks {
+            if model.controlsVisible || showTracks || showCast {
                 LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0), .init(color: .clear, location: 0.22),
                                        .init(color: .clear, location: 0.55), .init(color: .black.opacity(0.8), location: 1)],
                                startPoint: .top, endPoint: .bottom)
@@ -105,7 +111,7 @@ struct PlayerControlsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             .padding(.trailing, 44)
             // au-dessus de la barre de temps quand les contrôles sont là
-            .padding(.bottom, model.controlsVisible || showTracks ? 178 : 40)
+            .padding(.bottom, model.controlsVisible || showTracks || showCast ? 178 : 40)
             .animation(.easeInOut(duration: 0.25), value: model.next == nil)
             .animation(.easeInOut(duration: 0.25), value: model.skip)
             .opacity(model.scrubbing || model.episodesOpen ? 0 : 1)
@@ -186,11 +192,36 @@ struct PlayerControlsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(30)
                     .allowsHitTesting(false)
             }
+            if let f = model.playFailure {
+                VStack(spacing: 14) {
+                    Image(systemName: "exclamationmark.triangle").font(.system(size: 38, weight: .light))
+                    Text("Lecture impossible").font(.system(size: 20, weight: .bold))
+                    Text(f.reason).font(.system(size: 13)).foregroundStyle(.white.opacity(0.8))
+                        .multilineTextAlignment(.center).frame(maxWidth: 420).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 12) {
+                        if f.canRetry { Button("Réessayer", action: actions.retryPlayback).buttonStyle(GlassCapsule()) }
+                        // les autres sources du titre (fichier téléchargé, autre version en streaming)
+                        let others = model.versions.filter { $0.id != model.currentVersion }
+                        if !others.isEmpty {
+                            Menu("Autre source") {
+                                ForEach(others) { o in Button(o.label) { actions.selectVersion(o.id) } }
+                            }
+                            .menuStyle(.borderlessButton).fixedSize().buttonStyle(GlassCapsule())
+                        }
+                        Button("Fermer", action: actions.close).buttonStyle(GlassCapsule())
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(30)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+            }
             if let live = model.live, live.failed {
                 VStack(spacing: 14) {
                     Image(systemName: "antenna.radiowaves.left.and.right.slash").font(.system(size: 40, weight: .light))
-                    Text("\(live.name) ne répond pas").font(.system(size: 20, weight: .bold))
-                    Text("Plusieurs reconnexions ont échoué. La chaîne est peut-être coupée chez le fournisseur.")
+                    Text(live.failureReason.map { $0.hasPrefix("Le serveur IPTV") || $0.hasPrefix("Pas de connexion") }
+                         ?? true ? "\(live.name) ne répond pas" : "\(live.name) : lecture refusée")
+                        .font(.system(size: 20, weight: .bold))
+                    Text(live.failureReason ?? "Plusieurs reconnexions ont échoué. La chaîne est peut-être coupée chez le fournisseur.")
                         .font(.system(size: 13)).foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center).frame(maxWidth: 360)
                     HStack(spacing: 12) {
                         Button("Réessayer", action: actions.retryLive).buttonStyle(GlassCapsule())
@@ -299,6 +330,7 @@ struct PlayerControlsView: View {
                         TracksPanel(audio: model.audioTracks, subs: model.subTracks, qualities: live.qualities,
                                     currentQuality: live.currentQuality, selectQuality: actions.selectQuality) { t, type in actions.select(t, type: type) }
                     }
+                    CastButton(actions: actions, open: $showCast)
                     VolumeControl(volume: model.volume, muted: model.muted, set: actions.setVolume, mute: actions.toggleMute)
                     Button(action: actions.toggleMini) {
                         Image(systemName: model.mini ? "pip.exit" : "pip.enter").font(.system(size: 14, weight: .bold))
@@ -418,6 +450,7 @@ struct PlayerControlsView: View {
                     }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                     .help("Vitesse de lecture")
+                    CastButton(actions: actions, open: $showCast)
                     VolumeControl(volume: model.volume, muted: model.muted, set: actions.setVolume, mute: actions.toggleMute)
                     Button(action: actions.toggleMini) {
                         Image(systemName: model.mini ? "pip.exit" : "pip.enter").font(.system(size: 14, weight: .bold))
@@ -873,5 +906,19 @@ struct ShortcutsHelp: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .onTapGesture(perform: close)
+    }
+}
+
+/// Bouton « Regarder sur la télé » du lecteur : la liste des télés, puis l'envoi.
+struct CastButton: View {
+    let actions: PlayerActions
+    @Binding var open: Bool
+    var body: some View {
+        Button { open.toggle() } label: { Image(systemName: "tv").font(.system(size: 14, weight: .bold)) }
+            .buttonStyle(GlassCircle(size: 38))
+            .help("Regarder sur la télé")
+            .popover(isPresented: $open, arrowEdge: .top) {
+                CastPicker { d in open = false; actions.castTo(d) }
+            }
     }
 }

@@ -14,6 +14,7 @@ extension PlayerController {
         let item = PlayItem(path: v?.url ?? e.url, title: e.name, subtitle: e.group, start: 0,
                             live: LiveInfo(entry: e, alternates: store.alternates(e), variants: store.variants(of: e), variantID: v?.id,
                                            userAgent: p?.userAgent ?? "", referer: p?.referer ?? ""))
+        if let tv = CastController.shared.takePending() { CastController.shared.castItems([item], to: tv); return }
         Task { await store.loadShortEPG(e); current?.updateLiveDisplay() }
         if let c = current, c.isLive { c.switchChannel(item); return }
         play([item])
@@ -31,6 +32,8 @@ extension PlayerController {
             watchdog.opened(at: CACurrentMediaTime())
             liveEnded = false
             liveFailedFlag = false
+            liveFailureReason = nil
+            liveDiagnosing = false
             liveAtEnd = false
             IPTVStore.shared.played(live.entry)
             updateLiveDisplay()
@@ -41,7 +44,23 @@ extension PlayerController {
         }
     }
 
+    /// Échec avant que la fenêtre du lecteur existe : dit dans la bibliothèque (sinon personne ne le voit).
+    func surfaceFailureIfHidden() {
+        guard window == nil, !closing else { return }
+        if let live = model.live, live.failed {
+            PlaybackNotice.shared.failed("\(live.name) ne répond pas", live.failureReason
+                                            ?? "Plusieurs reconnexions ont échoué. La chaîne est peut-être coupée chez le fournisseur.",
+                                         retry: { [weak self] in self?.retryLive() }, zap: { [weak self] in self?.zap(1) },
+                                         cancel: { [weak self] in self?.close() })
+        } else if let f = model.playFailure, f.reason != "Recherche de la cause…" {
+            PlaybackNotice.shared.failed("Lecture impossible : \(f.title)", f.reason,
+                                         retry: f.canRetry ? { [weak self] in self?.retryPlayback() } : nil,
+                                         cancel: { [weak self] in self?.close() })
+        }
+    }
+
     func updateLiveDisplay() {
+        defer { surfaceFailureIfHidden() }
         guard index < queue.count, let live = queue[index].live else { model.live = nil; return }
         let e = live.entry
         let nn = IPTVStore.shared.nowNext(e)
@@ -49,6 +68,7 @@ extension PlayerController {
                             favorite: IPTVStore.shared.isFavorite(e))
         d.reconnecting = watchdog.isRecovering
         d.failed = model.live?.failed ?? false
+        d.failureReason = liveFailureReason
         d.qualities = live.variants.count > 1 ? live.variants : []
         d.currentQuality = live.variantID
         d.notice = liveNotice
@@ -66,6 +86,7 @@ extension PlayerController {
                                              ended: self.liveEnded || self.liveAtEnd, failed: self.liveFailedFlag)
             self.liveEnded = false
             self.liveFailedFlag = false
+            if o.failed { self.diagnoseLiveFailure() }
             let wasRecovering = self.watchdog.isRecovering
             // copie d'essai « avant » : mesure sans la surveillance (mpv seul)
             let off = EssaiHarness.enabled && ProcessInfo.processInfo.environment["STRAPONTIN_ESSAI_SANS_SURVEILLANCE"] != nil
@@ -78,9 +99,34 @@ extension PlayerController {
         }
     }
 
+    /// Le flux a échoué : on demande au serveur pourquoi (une fois par panne). Abonnement expiré, compte suspendu,
+    /// accès refusé : inutile de réessayer en boucle, on s'arrête et on le dit.
+    private func diagnoseLiveFailure() {
+        guard !liveDiagnosing, index < queue.count, let live = queue[index].live else { return }
+        liveDiagnosing = true
+        let url = liveURL, channel = live.entry.id
+        Task { [weak self] in
+            let why = await IPTVStore.diagnoseStream(url, userAgent: live.userAgent, referer: live.referer)
+            guard let self else { return }
+            self.liveDiagnosing = false
+            // entre-temps : autre chaîne, ou le flux est reparti
+            guard let why, self.index < self.queue.count, self.queue[self.index].live?.entry.id == channel,
+                  self.watchdog.isRecovering || self.model.live?.failed == true else { return }
+            self.liveDiagnosing = true   // plus de vérification tant qu'on n'a pas réessayé
+            self.liveFailureReason = why
+            if EssaiHarness.enabled { print("ESSAI direct arrêt :", why); fflush(stdout) }
+            self.logIncident("arrêt : refus du serveur")
+            self.model.live?.failed = true
+            self.updateLiveDisplay()
+        }
+    }
+
     private func recover(_ a: LiveWatchdog.Action) {
         if EssaiHarness.enabled { print("ESSAI direct action \(a)"); fflush(stdout) }
         logIncident("\(a)")
+        // rien reçu depuis l'ouverture : la reconnexion coupe la tentative en cours avant que mpv signale une erreur
+        // (serveur muet : 8 s sans réponse), donc on demande nous-mêmes au serveur ce qui se passe
+        if !loaded { diagnoseLiveFailure() }
         switch a {
         case .seekToLive:
             player.command(["seek", "100", "absolute-percent"])
@@ -146,7 +192,64 @@ extension PlayerController {
         }
     }
 
+    /// Hors direct : la lecture a échoué. Un flux réseau a droit à un réessai discret ; ensuite (ou tout de suite
+    /// pour un fichier), on cherche la cause et on l'affiche avec Réessayer / Autre source.
+    func playbackFailed() {
+        guard index < queue.count, !closing else { return }
+        let item = queue[index]
+        let position = loaded ? model.position : item.start
+        openFailures += 1
+        let remote = item.path.hasPrefix("http")
+        if remote, openFailures == 1 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, self.index < self.queue.count, self.queue[self.index].path == item.path else { return }
+                self.queue[self.index].start = position
+                self.loadCurrent()
+            }
+            return
+        }
+        model.playFailure = PlayFailure(title: item.title, reason: "Recherche de la cause…", canRetry: true)
+        Task { [weak self] in
+            let why = await Self.failureReason(item.path)
+            guard let self, self.index < self.queue.count, self.queue[self.index].path == item.path else { return }
+            self.queue[self.index].start = position
+            self.model.playFailure = PlayFailure(title: item.title, reason: why.text, canRetry: why.retry)
+            self.surfaceFailureIfHidden()
+        }
+    }
+
+    /// La cause d'un échec de lecture, en clair ; `retry` : réessayer a-t-il un sens.
+    static func failureReason(_ path: String) async -> (text: String, retry: Bool) {
+        if !path.contains("://") || path.hasPrefix("file://") {
+            let p = path.hasPrefix("file://") ? (URL(string: path)?.path ?? path) : path
+            let name = (p as NSString).lastPathComponent
+            guard FileManager.default.fileExists(atPath: p) else {
+                let dir = (p as NSString).deletingLastPathComponent
+                return FileManager.default.fileExists(atPath: dir)
+                    ? ("Fichier introuvable : « \(name) » a été déplacé, renommé ou supprimé.", false)
+                    : ("Le dossier de « \(name) » n'est plus accessible (disque externe débranché ?).", true)
+            }
+            guard FileManager.default.isReadableFile(atPath: p) else {
+                return ("Strapontin n'a pas le droit de lire « \(name) » (droits du fichier).", false)
+            }
+            return ("« \(name) » ne peut pas être lu : fichier incomplet, abîmé ou dans un format non pris en charge.", false)
+        }
+        // streaming : le serveur dit-il pourquoi (compte expiré, accès refusé) ?
+        if let why = await IPTVStore.diagnoseStream(path, userAgent: "", referer: "") { return (why, false) }
+        return ("Le serveur de streaming ne répond pas ou a coupé la lecture. Réessaie, ou choisis une autre source.", true)
+    }
+
+    /// « Réessayer » après « Lecture impossible » : même titre, même position.
+    func retryPlayback() {
+        guard index < queue.count else { return }
+        openFailures = 1   // pas de second réessai discret : l'utilisateur attend une réponse
+        model.playFailure = nil
+        loadCurrent()
+    }
+
     func retryLive() {
+        liveFailureReason = nil
+        liveDiagnosing = false
         watchdog.reset()
         model.live?.failed = false
         player.set("hls-bitrate", "max")

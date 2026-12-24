@@ -25,11 +25,36 @@ final class TrackerModel: ObservableObject {
     @Published var results: [TorznabItem] = []
     @Published var searching = false
     @Published var error: String?
+    /// Erreur du suivi automatique (vérification des sorties, rattrapage d'un titre suivi), séparée de celles d'une
+    /// recherche ou d'un téléchargement fait à la main ; dit quel titre est concerné.
+    @Published var autoError: String?
     @Published var lastCheck: Date?
     @Published var log: [String] = []
 
-    private let d = UserDefaults.standard
-    private var pool: IndexerPool?
+    let d = UserDefaults.standard
+    var pool: IndexerPool?
+
+    // MARK: fiabilité des sources (voir TrackerModel+Access)
+    /// Santé des sources d'une recherche à l'autre : 3 échecs → mise de côté, puis revérifiée.
+    let health = SourceHealth()
+    /// Sources mises de côté : identifiant → (retour prévu, dernière erreur).
+    @Published var sidelined: [String: (until: Date, reason: String)] = [:]
+    /// Bonnes nouvelles à montrer un moment (« 1337x répond de nouveau », « définition mise à jour »).
+    @Published var notices: [String] = []
+    /// Ce qu'on sait de l'accès à chaque hôte : passé par le navigateur intégré, joint par le DNS de secours.
+    @Published var browserHosts: Set<String> = []
+    @Published var dnsHosts: [String: String] = [:]
+    /// FlareSolverr (facultatif) : son adresse, et ce qui ne va pas s'il ne répond pas.
+    @Published var flareSolverrAddress: String {
+        didSet { d.set(flareSolverrAddress, forKey: "flareSolverr"); configureAccess() }
+    }
+    @Published var flareSolverrProblem: String?
+    /// Définition mise à jour toute seule : identifiant de source → ce qui a changé.
+    @Published var definitionNotes: [String: String] = [:]
+    /// Source Torznab dont le site semble avoir déménagé : identifiant → nouvel hôte proposé.
+    @Published var torznabMoves: [String: String] = [:]
+    var definitionChecks: [String: Date] = [:]
+    var recheckLoop: Task<Void, Never>?
     private var incompleteChecked = false
     private var loop: Task<Void, Never>?
     private let stateURL: URL
@@ -117,7 +142,10 @@ final class TrackerModel: ObservableObject {
             .appendingPathComponent("Strapontin", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         stateURL = dir.appendingPathComponent("tracker.json")
+        flareSolverrAddress = d.string(forKey: "flareSolverr") ?? ""
         loadState()
+        configureAccess()
+        startReliability()
     }
 
     /// Une source prête : active, avec une adresse et une clé (un site : avec sa définition).
@@ -191,22 +219,141 @@ final class TrackerModel: ObservableObject {
             try? FileManager.default.createDirectory(at: catalogFile.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? JSONEncoder().encode(l).write(to: catalogFile)
         } catch {
-            if catalog.isEmpty { catalogError = "Liste indisponible : \(error.localizedDescription)" }
+            if catalog.isEmpty { catalogError = "Liste indisponible : \(NetworkReason.message(error))" }
         }
         catalogProgress = nil
+        screenCatalog()
     }
 
-    /// Branche un site de la liste : nouvelle source, définition chargée, puis essai. Renvoie le résultat de l'essai.
+    /// Sites de la liste que le moteur ne sait pas lire (Cloudflare, méthode non gérée…) : marqués dans la liste,
+    /// non ajoutables pendant un mois (un site peut retirer sa protection).
+    struct Unsupported: Codable {
+        var reason: String
+        var date: Date
+        /// Durée de la mise à l'écart, en jours (défaut 30 ; moins pour un site qui ne répond pas ou a changé de page).
+        var days: Double?
+        var expired: Bool { -date.timeIntervalSinceNow > (days ?? 30) * 86400 }
+    }
+    @Published private(set) var unsupportedSites: [String: Unsupported] = {
+        guard let data = UserDefaults.standard.data(forKey: "siteUnsupported"),
+              let all = try? JSONDecoder().decode([String: Unsupported].self, from: data) else { return [:] }
+        return all.filter { !$0.value.expired }
+    }() {
+        didSet { if let data = try? JSONEncoder().encode(unsupportedSites) { d.set(data, forKey: "siteUnsupported") } }
+    }
+
+    func unsupportedReason(_ definitionId: String) -> String? { unsupportedSites[definitionId]?.reason }
+
+    /// Oublie les mises à l'écart dont la raison correspond (elles seront revérifiées).
+    func forgetUnsupported(where match: (String) -> Bool) {
+        unsupportedSites = unsupportedSites.filter { !match($0.value.reason) }
+    }
+
+    /// Sites de la liste vérifiés par une vraie recherche (date) : seuls ceux-là sont proposés à l'ajout.
+    @Published private(set) var verifiedSites: [String: Date] = {
+        guard let data = UserDefaults.standard.data(forKey: "siteVerified"),
+              let all = try? JSONDecoder().decode([String: Date].self, from: data) else { return [:] }
+        return all.filter { -$0.value.timeIntervalSinceNow < 7 * 86400 }
+    }() {
+        didSet { if let data = try? JSONEncoder().encode(verifiedSites) { d.set(data, forKey: "siteVerified") } }
+    }
+    /// Vérification des sites de la liste en cours : faits / total.
+    @Published private(set) var screening: (done: Int, total: Int)?
+    private var screenTask: Task<Void, Never>?
+
+    func isVerified(_ id: String) -> Bool { verifiedSites[id] != nil }
+
+    /// Ce qu'un site de la liste a donné à la vérification.
+    enum Screen: Sendable { case works, unsupported(String, days: Double), unknown }
+
+    /// Vérifie en fond chaque site public de la liste (définition, puis une vraie recherche), une fois par semaine :
+    /// la liste ne propose que ceux qui marchent ; les autres sont mis à l'écart avec leur raison.
+    func screenCatalog() {
+        guard screenTask == nil else { return }
+        let todo = catalog.filter { $0.isPublic && verifiedSites[$0.id] == nil && unsupportedSites[$0.id] == nil }
+        guard !todo.isEmpty else { return }
+        screening = (0, todo.count)
+        screenTask = Task { [weak self] in
+            await withTaskGroup(of: (String, Screen).self) { group in
+                var next = 0
+                func add() {
+                    guard next < todo.count else { return }
+                    let e = todo[next]; next += 1
+                    group.addTask { (e.id, await Self.screen(e.id)) }
+                }
+                for _ in 0..<6 { add() }
+                for await (id, r) in group {
+                    guard let self else { return }
+                    switch r {
+                    case .works: self.verifiedSites[id] = Date()
+                    case .unsupported(let why, let days): self.unsupportedSites[id] = Unsupported(reason: why, date: Date(), days: days)
+                    case .unknown: break
+                    }
+                    if let s = self.screening { self.screening = (s.done + 1, s.total) }
+                    add()
+                }
+            }
+            self?.screening = nil
+            self?.screenTask = nil
+        }
+    }
+
+    /// Un site : sa définition se lit-elle, et une recherche (« Dune », sinon les derniers ajouts) donne-t-elle des résultats ?
+    nonisolated static func screen(_ id: String) async -> Screen {
+        let def: SiteDefinition
+        do { def = try await SiteDefinition.fetch(id).definition } catch {
+            if error is SiteDefinition.DefinitionUnreadable { return .unsupported(NetworkReason.message(error), days: 30) }
+            return .unknown   // GitHub injoignable : on réessaiera
+        }
+        if let r = def.unsupportedReason { return .unsupported("Ce site \(r).", days: 30) }
+        let s = SiteIndexer(definition: def, address: "")
+        do {
+            let found = try await withThrowingTaskGroup(of: Int.self) { g -> Int in
+                g.addTask {
+                    let n = try await s.search(trialTitle, categories: [], limit: 100, offset: 0).count
+                    return n > 0 ? n : try await s.search("", categories: [], limit: 100, offset: 0).count
+                }
+                g.addTask { try await Task.sleep(nanoseconds: 40_000_000_000); throw SiteIndexerError.unreachable(id, reason: "pas de réponse à temps") }
+                let n = try await g.next() ?? 0
+                g.cancelAll()
+                return n
+            }
+            return found > 0 ? .works : .unsupported("Aucun résultat lisible sur ce site.", days: 7)
+        } catch let e as SiteIndexerError {
+            // définitif (Cloudflare…) : un mois ; ne répond pas ou page changée : on revérifie dans quelques jours
+            return .unsupported(e.localizedDescription, days: e.isPermanent ? 30 : 3)
+        } catch {
+            return .unsupported(NetworkReason.message(error), days: 3)
+        }
+    }
+
+    /// Branche un site de la liste : définition chargée, puis une vraie recherche. Un site que Strapontin ne pourra
+    /// jamais lire (Cloudflare, méthode non gérée, définition illisible) n'est pas ajouté ; une panne passagère, si.
+    /// Renvoie ce qu'il faut dire sur la ligne du site.
     func addSite(_ e: SiteCatalog.Entry) async -> String {
         var ix = IndexerConfig(name: e.name, kind: .site)
         ix.enabled = true
         indexers.append(ix)
-        do { _ = try await loadDefinition(e.id, for: ix.id) } catch {
+        let def: SiteDefinition
+        do { def = try await loadDefinition(e.id, for: ix.id) } catch {
             removeIndexer(ix.id)
-            return error.localizedDescription
+            if error is SiteDefinition.DefinitionUnreadable { unsupportedSites[e.id] = Unsupported(reason: NetworkReason.message(error), date: Date()) }
+            return "Non ajouté : " + NetworkReason.message(error)
+        }
+        if let r = def.unsupportedReason {
+            removeIndexer(ix.id)
+            unsupportedSites[e.id] = Unsupported(reason: "Ce site \(r).", date: Date())
+            return "Non ajouté : ce site \(r)."
         }
         ix = indexers.first { $0.id == ix.id } ?? ix
-        return await test(ix)
+        let t = await trial(ix)
+        if t.ok { verifiedSites[e.id] = Date(); return t.message }
+        if t.permanent {
+            removeIndexer(ix.id)
+            unsupportedSites[e.id] = Unsupported(reason: t.message, date: Date())
+            return "Non ajouté : " + t.message
+        }
+        return "Ajouté, mais l'essai a échoué (panne passagère ?) : " + t.message
     }
 
     func hasSite(_ definitionId: String) -> Bool { indexers.contains { $0.definitionId == definitionId } }
@@ -240,20 +387,58 @@ final class TrackerModel: ObservableObject {
         }
     }
 
-    /// « Tester » : une recherche des nouveautés (site) ou les capacités de l'API (Torznab).
-    func test(_ ix: IndexerConfig) async -> String {
+    /// Dernier essai de chaque source (bouton « Tester », ajout depuis la liste), affiché sur sa ligne.
+    @Published private(set) var lastTests: [String: String] = [:]
+
+    struct Trial { var message: String; var ok: Bool; var permanent: Bool }
+
+    /// « Tester » : une vraie recherche d'un titre connu (site) ou les capacités de l'API (Torznab).
+    func test(_ ix: IndexerConfig) async -> String { await trial(ix).message }
+
+    static let trialTitle = "Dune"
+
+    func trial(_ ix: IndexerConfig) async -> Trial {
+        let t: Trial
         do {
             switch ix.kind {
             case .torznab:
                 let caps = try await makeClient(ix).caps()
-                return "✓ Connecté (\(caps.categories.count) catégories)"
+                t = Trial(message: "✓ Connecté (\(caps.categories.count) catégories)", ok: true, permanent: false)
             case .site:
-                guard let s = makeSource(ix) else { return "Charge d'abord la définition du site." }
-                let items = try await s.search("", categories: [], limit: 100, offset: 0)
-                return items.isEmpty ? "Connecté, mais aucun résultat lu : la page a peut-être changé." : "✓ \(items.count) résultats lus"
+                guard let def = siteDefinition(ix) else {
+                    t = Trial(message: Self.noDefinition, ok: false, permanent: false)
+                    break
+                }
+                if let r = def.unsupportedReason {
+                    t = Trial(message: "Ce site \(r) : Strapontin ne peut pas l'utiliser.", ok: false, permanent: true)
+                    break
+                }
+                let s = SiteIndexer(definition: def, address: ix.endpoint)
+                let items = try await s.search(Self.trialTitle, categories: [], limit: 100, offset: 0)
+                var via = ""
+                let active = await s.activeAddress
+                let configured = (ix.endpoint.isEmpty ? def.links.first : ix.endpoint)
+                    .flatMap { URL(string: $0.contains("://") ? $0 : "https://" + $0)?.host }
+                if let configured, active != configured { via = " — via \(active) : \(configured) ne répond plus" }
+                if !items.isEmpty {
+                    t = Trial(message: "✓ Recherche « \(Self.trialTitle) » : \(items.count) résultats\(via)", ok: true, permanent: false)
+                } else {
+                    // rien pour ce titre (site d'animés…) : la page des derniers ajouts dit si le site se lit
+                    let latest = try await s.search("", categories: [], limit: 100, offset: 0)
+                    t = Trial(message: "✓ Site lu (\(latest.count) \(latest.count > 1 ? "derniers ajouts" : "dernier ajout")), rien pour « \(Self.trialTitle) »\(via)",
+                              ok: true, permanent: false)
+                }
             }
-        } catch { return error.localizedDescription }
+        } catch let e as SiteIndexerError {
+            t = Trial(message: e.localizedDescription, ok: false, permanent: e.isPermanent)
+        } catch {
+            t = Trial(message: NetworkReason.message(error), ok: false, permanent: false)
+        }
+        lastTests[ix.id] = t.message
+        return t
     }
+
+    static let noDefinition = "Aucune définition chargée : cette source est ignorée. Indique le nom de la définition Prowlarr et clique « Charger », ou retire la source."
 
     private func tracker() throws -> IndexerPool {
         guard configured else { throw TorznabError.noKey }
@@ -265,7 +450,7 @@ final class TrackerModel: ObservableObject {
         } else {
             p = IndexerPool(indexers.filter(isReady).compactMap { ix in
                 makeSource(ix).map { .init(id: ix.id, name: ix.name, source: $0) }
-            })
+            }, health: health)
         }
         pool = p
         Self.journal("Sources interrogées : " + indexers.map { "\($0.name) (\(isReady($0) ? "prête" : $0.enabled ? "pas prête" : "inactive"))" }.joined(separator: ", "))
@@ -274,10 +459,21 @@ final class TrackerModel: ObservableObject {
 
     /// Sources en panne lors de la dernière recherche, à afficher sans masquer les résultats des autres.
     @Published private(set) var sourceWarnings: String?
+    /// Fiche : les sources qui n'ont pas répondu à la recherche de ses versions (une par ligne).
+    @Published private(set) var versionFailures: [String: String] = [:]
 
-    private func noteFailures(_ p: IndexerPool) async {
-        let f = await p.failures
-        sourceWarnings = f.isEmpty ? nil : f.map { "\($0.name) : \($0.message)" }.joined(separator: "\n")
+    func noteFailures(_ p: IndexerPool) async {
+        sourceWarnings = await failureLines(p)
+        await react(to: p.failedSources)
+    }
+
+    /// Les sources qui n'ont pas répondu à la dernière recherche, une par ligne (« Nom : raison ») ; nil si aucune.
+    /// Les sources actives qu'on n'a pas pu interroger le disent aussi, au lieu d'être ignorées en silence.
+    private func failureLines(_ p: IndexerPool) async -> String? {
+        let idle = indexers.filter { $0.enabled && $0.kind == .site && siteDefinition($0) == nil }
+            .map { (name: $0.name, message: "aucune définition chargée, source ignorée (Réglages › Recherche)") }
+        let f = await p.failures + idle
+        return f.isEmpty ? nil : f.map { "\($0.name) : \($0.message)" }.joined(separator: "\n")
     }
 
     // MARK: recherche manuelle
@@ -343,7 +539,7 @@ final class TrackerModel: ObservableObject {
         searching = true
         error = nil
         Task {
-            do { try await op() } catch { self.error = error.localizedDescription }
+            do { try await op() } catch { self.error = NetworkReason.message(error) }
             searching = false
         }
     }
@@ -375,6 +571,8 @@ final class TrackerModel: ObservableObject {
         Self.journal("\(what) : \(items.count) résultats, \(ranked.count) retenus · [\(t.names.joined(separator: ", "))] " + (await t.report).joined(separator: " · ")
                       + " · ex. : " + items.prefix(3).map(\.releaseName).joined(separator: " | "))
         if media.kind == .movie { noteVersions(ranked.count, for: media.key) }
+        versionFailures[media.key] = await failureLines(t)
+        await react(to: t.failedSources)
         return ranked
     }
 
@@ -490,7 +688,7 @@ final class TrackerModel: ObservableObject {
     func grabManually(_ item: TorznabItem, to dest: String?) {
         let media = searchContext
         Task {
-            do { error = nil; try await grab(item, to: dest ?? destination(for: media?.kind), media: media) } catch { self.error = error.localizedDescription }
+            do { error = nil; try await grab(item, to: dest ?? destination(for: media?.kind), media: media) } catch { self.error = NetworkReason.message(error) }
         }
     }
 
@@ -519,7 +717,7 @@ final class TrackerModel: ObservableObject {
                     try await grab(r.item, to: destination(for: media.kind), media: media)
                     // avant d'enlever « Envoi… », sinon « Télécharger » réapparaît un instant
                     await DownloadsModel.shared.refresh()
-                } catch { grabErrors[key] = error.localizedDescription }
+                } catch { grabErrors[key] = NetworkReason.message(error) }
                 sending[r.id] = nil
             }
         }
@@ -592,9 +790,10 @@ final class TrackerModel: ObservableObject {
             let items = try await t.search("", kind: nil, limit: 100)
             for f in await t.failures { note("✗ \(f.name) : \(f.message)") }
             lastCheck = Date()
+            autoError = nil
             await apply(items, follows: follows)
         } catch {
-            self.error = error.localizedDescription
+            autoError = "Vérification des nouveautés pour tes \(follows.count) suivis impossible.\n" + NetworkReason.message(error)
         }
     }
 
@@ -607,7 +806,7 @@ final class TrackerModel: ObservableObject {
                                        imdbId: f.imdbId, tvdbId: f.tvdbId)
             await apply(items, follows: [f])
         } catch {
-            self.error = error.localizedDescription
+            autoError = "Suivi de « \(f.title) » : recherche des épisodes impossible.\n" + NetworkReason.message(error)
         }
     }
 
@@ -650,7 +849,7 @@ final class TrackerModel: ObservableObject {
             do {
                 try await grab(dec.item, to: destination(for: dec.follow.kind), follow: dec.follow)
             } catch {
-                note("✗ \(dec.item.releaseName) : \(error.localizedDescription)")
+                note("✗ \(dec.item.releaseName) : \(NetworkReason.message(error))")
             }
         }
     }
@@ -673,7 +872,7 @@ final class TrackerModel: ObservableObject {
 
     private func saveState() {
         let s = State(follows: follows, history: Array(history.suffix(2000)), prefs: prefs)
-        if let data = try? JSONEncoder().encode(s) { try? data.write(to: stateURL, options: .atomic) }
+        if let data = try? JSONEncoder().encode(s) { Persist.save(data, to: stateURL, what: "tes suivis et préférences de téléchargement") }
     }
 }
 

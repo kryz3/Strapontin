@@ -85,7 +85,7 @@ struct DiscoverRows: View {
                 rows = [("Films tendance", try await tm), ("Séries tendance", try await tt),
                         ("Films populaires", try await pm), ("Séries populaires", try await pt)]
             } catch {
-                self.error = error.localizedDescription
+                self.error = NetworkReason.message(error)
             }
         }
     }
@@ -567,7 +567,7 @@ struct PreviewDetailView: View {
                     media = m
                     Perf.log("fiche \(kind.rawValue):\(tmdbId)", since: t0)
                     await loadVersions(m)
-                } catch { self.error = error.localizedDescription }
+                } catch { self.error = NetworkReason.message(error) }
             }
             // langue, qualité ou tailles changées (pour ce titre ou dans Mes préférences) : la meilleure version change
             .onChange(of: "\(String(describing: prefs.choice(key)))|\(String(describing: prefs.mine))") { _, _ in
@@ -621,8 +621,7 @@ struct PreviewDetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) { primaryButtons(m) }
             if let e = tracker.grabErrors[key] {
-                Label("Téléchargement impossible : \(e)", systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 13)).foregroundStyle(.orange).lineLimit(2)
+                ProblemNote("Téléchargement impossible : \(e)").font(.system(size: 13))
             }
         }
     }
@@ -760,10 +759,17 @@ struct PreviewDetailView: View {
                     .simultaneousGesture(TapGesture().onEnded { tracker.searchContext = m })
             }
             if let versionsError {
-                Label(versionsError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            } else if !loadingVersions && versions.isEmpty {
-                Text("Rien à télécharger pour l'instant. Ajoute-le à Ma liste (+) pour le récupérer dès sa sortie.")
-                    .foregroundStyle(.secondary)
+                ProblemNote(versionsError)
+            } else {
+                if !loadingVersions && versions.isEmpty {
+                    Text("Rien à télécharger pour l'instant. Ajoute-le à Ma liste (+) pour le récupérer dès sa sortie.")
+                        .foregroundStyle(.secondary)
+                }
+                // des sources n'ont pas répondu : « rien trouvé » n'est peut-être pas « rien n'existe »
+                if !loadingVersions, let f = tracker.versionFailures[m.key] {
+                    ProblemNote.sources(f, blocking: versions.isEmpty).font(.system(size: 12))
+                }
+                SourceActions { Task { await loadVersions(m) } }
             }
             if versionsOpen {
             VStack(spacing: 2) {
@@ -789,7 +795,7 @@ struct PreviewDetailView: View {
         loadingVersions = true
         versionsError = nil
         do { versions = try await tracker.versions(for: m) }
-        catch { versionsError = error.localizedDescription; versions = [] }
+        catch { versionsError = NetworkReason.message(error); versions = [] }
         loadingVersions = false
     }
 }
@@ -821,13 +827,16 @@ struct ReleaseRow: View {
             HStack(spacing: 14) {
                 Image(systemName: sent ? "checkmark.circle.fill" : "arrow.down.circle.fill")
                     .font(.system(size: 26)).foregroundStyle(sent ? Color.green : .white.opacity(release.score == nil ? 0.4 : 0.9))
-                // en mots simples : ce qu'on aura (qualité, langue, taille) et si ça viendra vite ; le nom technique au survol
+                // le vrai nom de la version, tel que la source le donne (on sait ce qu'on prend), puis en mots simples
+                // la langue, si ça viendra vite, et la source
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         if recommended { Badge(text: "RECOMMANDÉE", color: Theme.accent) }
-                        Text(plain).font(.system(size: 14, weight: .semibold))
+                        Text(release.item.releaseName).font(.system(size: 13, weight: .semibold))
+                            .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
                     }
-                    Text([availability, sourceName].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text([plain(withQuality: false), availability, sourceName].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer(minLength: 20)
                 VStack(alignment: .trailing, spacing: 3) {
@@ -854,10 +863,12 @@ struct ReleaseRow: View {
         }
     }
 
-    /// « Full HD · Français · HDR · Saison complète ».
-    private var plain: String {
+    /// « Full HD · Français · HDR · Saison complète » (sans la qualité : déjà dans le nom de la version).
+    private func plain(withQuality: Bool) -> String? {
         var p: [String] = []
-        switch release.info.resolution { case 2160?: p.append("4K"); case 1080?: p.append("Full HD"); case 720?: p.append("HD"); case .some: p.append("Basse qualité"); default: break }
+        if withQuality {
+            switch release.info.resolution { case 2160?: p.append("4K"); case 1080?: p.append("Full HD"); case 720?: p.append("HD"); case .some: p.append("Basse qualité"); default: break }
+        }
         switch release.info.language {
         case .multi?: p.append("Français + VO")
         case .vff?, .french?: p.append("Français")
@@ -875,7 +886,7 @@ struct ReleaseRow: View {
         if q.contains("atmos") { p.append("Atmos") }
         if release.info.isSeasonPack { p.append("Saison complète") }
         else if let r = release.info.episodes { p.append(r.count > 1 ? "Épisodes \(r.lowerBound) à \(r.upperBound)" : "Épisode \(r.lowerBound)") }
-        return p.isEmpty ? "Version" : p.joined(separator: " · ")
+        return p.isEmpty ? nil : p.joined(separator: " · ")
     }
 
     /// La source qui a donné cette version, quand il y en a plusieurs.
@@ -953,9 +964,13 @@ struct TrackerResultsSheet: View {
                 Button("Fermer") { isPresented = false }.keyboardShortcut(.cancelAction)
             }
             if let e = searchError ?? tracker.grabErrors[media.key].map({ "Téléchargement impossible : \($0)" }) {
-                Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                ProblemNote(e)
             }
             if !loading && versions.isEmpty && searchError == nil { Text("Aucune version à télécharger trouvée.").foregroundStyle(.secondary) }
+            if !loading, searchError == nil, let f = tracker.versionFailures[media.key] {
+                ProblemNote.sources(f, blocking: versions.isEmpty).font(.system(size: 12))
+            }
+            SourceActions()
             ScrollView {
                 VStack(spacing: 2) {
                     ForEach(Array(versions.enumerated()), id: \.element.id) { i, r in
@@ -971,7 +986,7 @@ struct TrackerResultsSheet: View {
         .frame(width: 760, height: 520)
         .background(Theme.background)
         .task {
-            do { versions = try await tracker.versions(for: media) } catch { searchError = error.localizedDescription }
+            do { versions = try await tracker.versions(for: media) } catch { searchError = NetworkReason.message(error) }
             loading = false
         }
     }
@@ -1079,7 +1094,7 @@ struct PersonView: View {
         .task(id: personId) {
             guard details == nil else { return }
             guard let c = tmdbClient() else { error = "Ajoute une clé TMDb dans les réglages."; return }
-            do { details = try await c.person(personId) } catch { self.error = error.localizedDescription }
+            do { details = try await c.person(personId) } catch { self.error = NetworkReason.message(error) }
         }
     }
 

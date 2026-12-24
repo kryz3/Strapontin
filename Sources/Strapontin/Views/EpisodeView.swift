@@ -132,6 +132,7 @@ struct EpisodeView: View {
         case .owned:
             if let f = file, let item = store.item(id: series.key) {
                 PlayPill(title: f.inProgress ? "Reprendre" : "Lire") { play(item, from: f, resume: f.inProgress) }
+                CastToTVMenu(play: { play(item, from: f, resume: f.inProgress) }).menuStyle(.button).buttonStyle(CircleButtonStyle())
                 if f.inProgress {
                     Button { play(item, from: f, resume: false) } label: {
                         Image(systemName: "arrow.counterclockwise").font(.system(size: 15, weight: .bold))

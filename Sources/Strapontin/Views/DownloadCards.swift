@@ -116,7 +116,9 @@ struct DownloadPosterCard: View {
                     Text(entry.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Text([entry.seasonLabel, entry.statusLine].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.system(size: 11)).monospacedDigit()
-                        .foregroundStyle(entry.phase == .error ? Color.red : .secondary).lineLimit(1)
+                        .foregroundStyle(entry.phase == .error ? Color.red : .secondary)
+                        .lineLimit(entry.phase == .error ? 4 : 1).fixedSize(horizontal: false, vertical: true)
+                        .help(entry.problem ?? "")
                 }
                 .opacity(hover ? 1 : 0.85)
             }
@@ -266,7 +268,7 @@ struct DownloadPanel: View {
                 VStack(spacing: 2) {
                     ForEach(e.torrents.filter { t in (showFinished || !t.isDone) && (only?.contains(t.hash) ?? true) }) { t in row(t, e) }
                 }
-                if let err = downloads.error { Label(err, systemImage: "exclamationmark.triangle.fill").font(.system(size: 13)).foregroundStyle(.orange) }
+                if let err = downloads.error { EngineErrorNote(message: err) }
             }
             .padding(.horizontal, Theme.margin)
         }
@@ -278,11 +280,15 @@ struct DownloadPanel: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     if e.kind == .tv, let x = EpisodeTransfer(torrent: t, link: downloads.book[t.hash]) { SpecBadge(text: badge(x)) }
-                    Text(t.name).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(t.name).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                 }
                 ProgressView(value: t.progress).tint(t.phase.tint).controlSize(.small)
                 Text(line(t)).font(.system(size: 11)).monospacedDigit()
                     .foregroundStyle(t.phase == .error ? Color.red : .secondary)
+                if let why = t.problem {
+                    Text(why).font(.system(size: 12)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
                 contentLine(t)
             }
             Spacer(minLength: 16)
@@ -483,6 +489,19 @@ struct AttachSheet: View {
         Task {
             results = (try? await c.search(k, title: q, year: nil)) ?? []
             searching = false
+        }
+    }
+}
+
+/// Erreur du moteur de téléchargement, avec « Ouvrir le journal » quand il n'a pas démarré.
+struct EngineErrorNote: View {
+    let message: String
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            ProblemNote(message).font(.system(size: 13))
+            if message.contains("journal"), FileManager.default.fileExists(atPath: TorrentEngine.logURL.path) {
+                Button("Ouvrir le journal") { NSWorkspace.shared.open(TorrentEngine.logURL) }.font(.system(size: 12))
+            }
         }
     }
 }

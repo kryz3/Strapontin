@@ -159,7 +159,7 @@ final class DownloadsModel: ObservableObject {
         } catch {
             // moteur intégré arrêté entre-temps : le prochain passage le relance
             if case TransmissionError.unreachable = error { engine.reset() }
-            self.error = error.localizedDescription
+            self.error = NetworkReason.message(error)
         }
     }
 
@@ -199,7 +199,7 @@ final class DownloadsModel: ObservableObject {
     }
 
     private func saveBook() {
-        if let data = try? JSONEncoder().encode(book) { try? data.write(to: bookURL, options: .atomic) }
+        if let data = try? JSONEncoder().encode(book) { Persist.save(data, to: bookURL, what: "la liste des téléchargements") }
     }
 
     /// Fini : les fichiers arrivés dans la bibliothèque prennent la fiche du téléchargement
@@ -283,7 +283,7 @@ final class DownloadsModel: ObservableObject {
                 saveBook()
                 rebuild()
                 claimFinished()
-            } catch { self.error = error.localizedDescription }
+            } catch { self.error = NetworkReason.message(error) }
         }
     }
 
@@ -304,7 +304,7 @@ final class DownloadsModel: ObservableObject {
                 await refresh()
             } catch {
                 rollback?(); rebuild()
-                self.error = error.localizedDescription
+                self.error = NetworkReason.message(error)
             }
         }
     }
@@ -462,9 +462,13 @@ func etaText(_ s: Int64) -> String {
 }
 
 extension DownloadEntry {
+    /// Pourquoi le téléchargement est en erreur (le premier torrent qui le dit).
+    var problem: String? { torrents.lazy.compactMap(\.problem).first }
+
     /// « 42 % · 3,2 Mo/s · 5 min », ou l'état (« En pause · 42 % », « En attente de sources »…).
     var statusLine: String {
         let pct = "\(Int((progress * 100).rounded(.down))) %"
+        if phase == .error, let why = problem { return why }
         switch phase {
         case .done: return "Terminé"
         case .downloading where dlspeed > 0:

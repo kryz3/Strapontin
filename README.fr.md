@@ -63,6 +63,9 @@ Les fiches (affiches, résumés, distribution, épisodes) viennent de [TMDb](htt
 **IPTV** (facultatif)
 - Playlists M3U / M3U8 (adresse ou fichier) et comptes **Xtream** (serveur, identifiant, mot de passe), gardés sur
   ce Mac. Chargement progressif : les chaînes d'abord, l'index des films et séries ensuite, en fond.
+- **Regarder sur la télé** (cast DLNA, testé sur des Samsung) : télés trouvées toutes seules, fichiers envoyés tels
+  quels ou recoupés par le Mac quand la télé ne sait pas les lire (DTS → AC3, H.264), chaînes relayées ; télécommande
+  avec lecture/pause/avance/volume, épisode suivant, sous-titres (intégrés, fichier ou en ligne), piste son et épisodes.
 - **En direct** : chaînes rangées par pays et par thème, noms nettoyés (« FR| CANAL+ SPORT ᴴᴰ » → Canal+ Sport),
   variantes HD / Full HD / 4K regroupées avec choix de la qualité, recherche tolérante, favoris, zapping ↑ ↓,
   programme en cours et guide en grille ; lecteur qui se répare tout seul quand le flux fige ou coupe.

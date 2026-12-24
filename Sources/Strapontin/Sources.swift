@@ -6,7 +6,7 @@ import SwiftUI
 struct SourceOption: Identifiable, Hashable {
     enum Kind: Hashable { case file(String), stream(String) }
     var kind: Kind
-    /// « Fichier téléchargé · Full HD · MULTI », « Streaming · VOSTFR ».
+    /// « Fichier téléchargé · Film.2024.MULTi.1080p.WEB.x264-GRP.mkv », « Streaming · VOSTFR ».
     var label: String
     var id: String { switch kind { case .file(let p): "f:" + p; case .stream(let u): "s:" + u } }
     var isFile: Bool { if case .file = kind { return true }; return false }
@@ -25,9 +25,9 @@ enum Sources {
 
     /// Les sources connues tout de suite (sans réseau) : fichiers, versions en streaming déjà chargées.
     static func now(_ k: TitleKey, titles: [String], year: Int?) -> [SourceOption] {
+        // le vrai nom du fichier, tel quel : on sait ce qu'on lit (pas un « Full HD » deviné)
         var out: [SourceOption] = Watch.files(k).map { f in
-            let d = detail(f.fileName)
-            return SourceOption(kind: .file(f.path), label: "Fichier téléchargé" + (d.isEmpty ? "" : " · \(d)"))
+            SourceOption(kind: .file(f.path), label: "Fichier téléchargé · " + f.fileName)
         }
         switch k.kind {
         case .movie:
@@ -156,6 +156,8 @@ struct PlaySourceButton: View {
                     PlayPill(title: "\(verb) · \(best.short)") { Sources.play(best, key: key, title: title) }
                         .help(best.label)
                 }
+                CastToTVMenu(play: { Sources.play(best, key: key, title: title) }, compact: compact)
+                    .menuStyle(.button).buttonStyle(CircleButtonStyle())
                 if list.count > 1 {
                     Menu {
                         Section("Lire depuis") {
@@ -189,7 +191,8 @@ struct CatalogLoadingPill: View {
         if store.configured, store.vodLookup.count == 0 {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.mini).tint(.white)
-                Text("Catalogue en chargement…").font(.system(size: 13, weight: .medium))
+                Text("Catalogue en chargement…" + (store.vodProgress.map { " \(Int($0 * 100)) %" } ?? ""))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
             }
             .foregroundStyle(.white.opacity(0.75))
             .padding(.horizontal, 14).padding(.vertical, 8)

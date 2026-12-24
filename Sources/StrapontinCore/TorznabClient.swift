@@ -4,14 +4,16 @@ import FoundationXML
 #endif
 
 public enum TorznabError: LocalizedError {
-    case noKey, unreachable(String), http(Int), api(Int, String), notTorznab, noDownload
+    /// unreachable : l'hôte (jamais l'adresse complète) et la vraie cause réseau.
+    case noKey, unreachable(String, reason: String = ""), http(Int), api(Int, String), notTorznab, noDownload
 
     public var errorDescription: String? {
         switch self {
         case .noKey: return "Renseigne l'adresse et la clé API de ton indexeur dans les réglages."
-        case .unreachable(let u): return "Indexeur injoignable (\(u)). Vérifie ta connexion, ou tes DNS si ton FAI bloque l'API."
+        case .unreachable(let h, let r) where r.isEmpty: return "L'indexeur \(h) ne répond pas."
+        case .unreachable(let h, let r): return "L'indexeur \(h) ne répond pas : \(r)."
         case .http(429): return "L'indexeur limite les requêtes : réessaie dans quelques secondes."
-        case .http(let c): return "L'indexeur a répondu \(c)."
+        case .http(let c): return "L'indexeur répond \(c) (\(NetworkReason.http(c)))."
         // 100 à 102 : erreurs d'identifiants dans la spec Newznab/Torznab
         case .api(let c, let d) where (100...102).contains(c): return "Clé API refusée (\(d)). Il faut la clé API, pas la passkey."
         case .api(let c, let d): return "Indexeur : \(d) (code \(c))."
@@ -122,8 +124,13 @@ public actor TorznabClient {
         let data: Data, resp: URLResponse
         do {
             (data, resp) = try await session.data(from: comps.url!)
+        } catch where SecureDNS.isLookupFailure(error) {
+            // le DNS du système ne trouve pas l'indexeur : le DNS de secours chiffré essaie
+            do { (data, resp) = try await SecureDNS.send(URLRequest(url: comps.url!)) } catch {
+                throw TorznabError.unreachable(URL(string: endpoint)?.host ?? "", reason: SecureDNS.deadDomain)
+            }
         } catch {
-            throw TorznabError.unreachable(endpoint)
+            throw TorznabError.unreachable(URL(string: endpoint)?.host ?? "", reason: NetworkReason.describe(error))
         }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         // certains indexeurs renvoient <error> avec un code HTTP 4xx : on lit le corps d'abord
@@ -214,7 +221,7 @@ public actor TorznabClient {
             (data, resp) = try await session.data(from: url, delegate: delegate)
         } catch {
             if let m = delegate.magnet ?? item.magnet { return .magnet(m) }
-            throw TorznabError.unreachable(url.host ?? link)
+            throw TorznabError.unreachable(url.host ?? "", reason: NetworkReason.describe(error))
         }
         if let m = delegate.magnet { return .magnet(m) }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0

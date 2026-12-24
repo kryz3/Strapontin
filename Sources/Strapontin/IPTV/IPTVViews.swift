@@ -35,8 +35,19 @@ struct LiveTVView: View {
                         Image(systemName: "wifi.exclamationmark").font(.system(size: 34)).foregroundStyle(.secondary)
                         Text("Chaînes indisponibles").font(.system(size: 20, weight: .bold))
                         Text(e).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 520)
-                        Button("Réessayer") { Task { await store.reload(force: true) } }
-                            .buttonStyle(.borderedProminent).controlSize(.large)
+                            .textSelection(.enabled)
+                        // compte expiré, suspendu, identifiants refusés : réessayer n'y changera rien, les réglages si
+                        let account = IPTVAccountText.isAccountProblem(e)
+                        HStack(spacing: 12) {
+                            if account {
+                                SettingsButton(tab: .iptv) { Text("Réglages IPTV") }.buttonStyle(.borderedProminent).controlSize(.large)
+                                Button("Réessayer") { Task { await store.reload(force: true) } }.controlSize(.large)
+                            } else {
+                                Button("Réessayer") { Task { await store.reload(force: true) } }
+                                    .buttonStyle(.borderedProminent).controlSize(.large)
+                                SettingsButton(tab: .iptv) { Text("Réglages IPTV") }.controlSize(.large)
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity).padding(.top, 60)
                 } else if !query.isEmpty {
@@ -71,8 +82,16 @@ struct LiveTVView: View {
                         SkeletonShelf(title: "Chaînes")
                     } else {
                         if let e = store.error {
-                            Label(e, systemImage: "exclamationmark.triangle.fill").font(.system(size: 13)).foregroundStyle(.orange)
-                                .padding(.horizontal, Theme.margin)
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                ProblemNote(e).font(.system(size: 13))
+                                if IPTVAccountText.isAccountProblem(e) {
+                                    SettingsButton(tab: .iptv) { Text("Réglages IPTV").font(.system(size: 12, weight: .semibold)) }
+                                }
+                            }
+                            .padding(.horizontal, Theme.margin)
+                        }
+                        if let g = store.guideProblem {
+                            ProblemNote(g).font(.system(size: 13)).padding(.horizontal, Theme.margin)
                         }
                         LazyVStack(alignment: .leading, spacing: 36) {
                             ForEach(groups, id: \.0) { g, list in
@@ -127,6 +146,7 @@ struct LiveTVView: View {
             ForEach(Array(list.enumerated()), id: \.element.id) { i, c in
                 ChannelCard(channel: c, width: 240)
                     .contextMenu {
+                        Menu("Regarder sur la télé") { CastToTVItems(play: { PlayerController.playLive(c) }) }
                         if reorder {
                             Button("Déplacer à gauche") { store.moveFavorite(from: IndexSet(integer: i), to: max(0, i - 1)) }.disabled(i == 0)
                             Button("Déplacer à droite") { store.moveFavorite(from: IndexSet(integer: i), to: min(list.count, i + 2)) }
@@ -316,6 +336,7 @@ struct ChannelCard: View {
         // les noms bruts de la playlist, au survol prolongé
         .help(variants.map { "\($0.label) — \($0.rawName)" }.joined(separator: "\n"))
         .contextMenu {
+            Menu("Regarder sur la télé") { CastToTVItems(play: { PlayerController.playLive(channel) }) }
             Button(store.isFavorite(channel) ? "Retirer des favoris" : "Ajouter aux favoris") { store.toggleFavorite(channel) }
             if variants.count > 1 {
                 Menu("Qualité par défaut") {
@@ -426,6 +447,9 @@ struct VODDetailView: View {
                                 PlayPill(title: resume ? "Reprendre" : "Lire") {
                                     IPTVVOD.play(url: url, mediaKey: nil, title: VODTitle.clean(r.name), progressKey: "stream:" + r.id)
                                 }
+                                CastToTVMenu(play: {
+                                    IPTVVOD.play(url: url, mediaKey: nil, title: VODTitle.clean(r.name), progressKey: "stream:" + r.id)
+                                }).menuStyle(.button).buttonStyle(CircleButtonStyle())
                             }
                         }
                     }
@@ -524,7 +548,7 @@ struct IPTVSettings: View {
                     }
                 }
                 if store.configured {
-                    Text("\(store.channels.count) chaînes · \(store.vodLookup.refs.lazy.filter { $0.kind == .movie }.count) films · \(store.vodLookup.refs.lazy.filter { $0.kind == .series && ($0.episode ?? 1) == 1 }.count) séries" + (store.vodLoading ? " · index en cours…" : ""))
+                    Text("\(store.channels.count) chaînes · \(store.vodLookup.refs.lazy.filter { $0.kind == .movie }.count) films · \(store.vodLookup.refs.lazy.filter { $0.kind == .series && ($0.episode ?? 1) == 1 }.count) séries" + (store.vodLoading ? " · index en cours…" + (store.vodProgress.map { " \(Int($0 * 100)) %" } ?? "") : ""))
                         .foregroundStyle(.secondary)
                 }
                 if let e = store.error { Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
@@ -581,14 +605,17 @@ private struct PlaylistEditor: View {
 
     /// Adresse de playlist d'un compte Xtream (get.php), identifiants encodés.
     private var xtreamSource: String? {
-        var s = server.trimmingCharacters(in: .whitespaces)
-        guard !s.isEmpty, !username.isEmpty, !password.isEmpty else { return nil }
-        if !s.contains("://") { s = "http://" + s }
-        while s.hasSuffix("/") { s.removeLast() }
-        guard var c = URLComponents(string: s + "/get.php") else { return nil }
-        c.queryItems = [.init(name: "username", value: username), .init(name: "password", value: password),
-                        .init(name: "type", value: "m3u_plus"), .init(name: "output", value: "ts")]
-        return c.url?.absoluteString
+        if case .success(let s) = XtreamForm.source(server: server, username: username, password: password) { return s }
+        return nil
+    }
+
+    /// Pourquoi « Enregistrer » est grisé, dit sous le formulaire.
+    private var missingReason: String? {
+        if xtream {
+            if case .failure(let p) = XtreamForm.source(server: server, username: username, password: password) { return p.text }
+            return nil
+        }
+        return playlist.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Il manque l'adresse de la playlist (ou un fichier)." : nil
     }
 
     var body: some View {
@@ -601,6 +628,10 @@ private struct PlaylistEditor: View {
             .pickerStyle(.segmented)
             if xtream {
                 TextField("Serveur", text: $server, prompt: Text("http://serveur:port"))
+                    // une adresse complète collée ici (…get.php?username=…&password=…) : décomposée toute seule
+                    .onChange(of: server) { _, v in
+                        if let x = XtreamForm.split(v) { server = x.server; username = x.username; password = x.password }
+                    }
                 TextField("Identifiant", text: $username)
                 SecureField("Mot de passe", text: $password)
             } else {
@@ -619,15 +650,20 @@ private struct PlaylistEditor: View {
                 TextField("Page d'origine", text: $playlist.referer)
             }
             Stepper("Rafraîchir toutes les \(playlist.refreshHours) h", value: $playlist.refreshHours, in: 1...72)
+            if let why = missingReason {
+                Label { Text(why).foregroundStyle(.primary) } icon: { Image(systemName: "info.circle").foregroundStyle(.secondary) }
+                    .font(.system(size: 12))
+            }
             HStack {
                 Spacer()
                 Button("Annuler") { dismiss() }
                 Button("Enregistrer") {
                     if xtream, let src = xtreamSource { playlist.source = src }
+                    playlist.source = playlist.source.trimmingCharacters(in: .whitespacesAndNewlines)
                     save(playlist); dismiss()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(xtream ? xtreamSource == nil : playlist.source.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(missingReason != nil)
             }
         }
         .formStyle(.grouped)
@@ -806,5 +842,13 @@ struct LiveGuideView: View {
             .frame(width: CGFloat(hours * 60) * perMinute, height: 46, alignment: .leading)
             .clipped()
         }
+    }
+}
+
+/// Reconnaît un message de compte IPTV (expiré, suspendu, identifiants) : là, « Réessayer » ne sert à rien.
+enum IPTVAccountText {
+    static func isAccountProblem(_ message: String) -> Bool {
+        let m = message.lowercased()
+        return ["abonnement iptv", "compte iptv", "identifiants iptv", "identifiants refusés", "connexions atteint"].contains { m.contains($0) }
     }
 }

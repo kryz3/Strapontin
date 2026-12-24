@@ -13,6 +13,13 @@ struct PlayItem: Hashable {
     var progressKey: String? = nil
 }
 
+/// « Lecture impossible » : la cause, dite en clair, et si réessayer a un sens.
+struct PlayFailure: Equatable {
+    var title: String
+    var reason: String
+    var canRetry: Bool
+}
+
 struct LiveInfo: Hashable {
     var entry: IPTVEntry
     var alternates: [String]
@@ -34,6 +41,8 @@ struct LiveDisplay: Equatable {
     var favorite: Bool
     var reconnecting = false
     var failed = false
+    /// Cause dite par le serveur (abonnement expiré, accès refusé) : affichée à la place du message générique.
+    var failureReason: String?
     var qualities: [ChannelVariant] = []
     var currentQuality: String?
     /// Message discret quelques secondes (« Qualité réduite : HD »).
@@ -82,6 +91,8 @@ final class PlayerModel: ObservableObject {
     @Published var mini = false
     /// Chaîne en direct (nil pour un film ou un épisode).
     @Published var live: LiveDisplay?
+    /// Film, épisode ou fichier qui ne se lit pas : pourquoi, et quoi faire (nil = tout va bien).
+    @Published var playFailure: PlayFailure?
     /// Saisie d'un numéro de chaîne en cours (« 1 », « 12 »…).
     @Published var typedNumber: String?
     @Published var audioTracks: [Track] = []
@@ -181,6 +192,12 @@ final class PlayerController: NSObject, NSWindowDelegate {
     var watchdog = LiveWatchdog()
     var liveEnded = false
     var liveFailedFlag = false
+    /// Échecs d'ouverture du titre en cours (hors direct) : un réessai discret, puis on dit pourquoi.
+    var openFailures = 0
+    /// Pourquoi le direct est arrêté, quand le serveur le dit (abonnement expiré…) : pas de réparation en boucle.
+    var liveFailureReason: String?
+    /// Une vérification « pourquoi le flux échoue » est en cours (une seule par panne).
+    var liveDiagnosing = false
     /// Le direct est arrivé au bout de ce qu'il avait (le lecteur s'est mis en pause tout seul) : à réparer.
     var liveAtEnd = false
     var liveURL = ""
@@ -194,6 +211,8 @@ final class PlayerController: NSObject, NSWindowDelegate {
     var numberTimer: Timer?
 
     static func play(_ items: [PlayItem]) {
+        // « Regarder sur la télé » : la même lecture, envoyée à la télé
+        if let tv = CastController.shared.takePending() { CastController.shared.castItems(items, to: tv); return }
         current?.close()
         guard !items.isEmpty else { return }
         let c = PlayerController(queue: items)
@@ -266,8 +285,14 @@ final class PlayerController: NSObject, NSWindowDelegate {
         }
         player.onEndOfFile = { [weak self] in self?.endOfFile() }
         player.onEndFile = { [weak self] error, eof in
-            guard let self, self.isLive else { return }
-            if error { self.liveFailedFlag = true } else if eof { self.liveEnded = true }
+            guard let self else { return }
+            if self.isLive {
+                if error { self.liveFailedFlag = true } else if eof { self.liveEnded = true }
+            } else if error {
+                // un fichier, un film ou un épisode qui ne s'ouvre pas (ou dont le flux coupe) : on le dit,
+                // au lieu de laisser un écran noir
+                self.playbackFailed()
+            }
         }
         player.onLeftEndOfFile = { [weak self] in
             guard let self, self.endCard.ended else { return }
@@ -317,6 +342,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
         // en bibliothèque, mpv remplace l'icône du Dock par la sienne : on remet celle de l'app
         NSApp.applicationIconImage = nil
         updateTitle()
+        PlaybackNotice.shared.clear()
         if EssaiHarness.enabled { EssaiHarness.conceal(w); return }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -346,6 +372,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
         ownsWindow = true
         install(in: w)
         updateTitle()
+        PlaybackNotice.shared.clear()
         if EssaiHarness.enabled {
             EssaiHarness.conceal(w)
             w.orderBack(nil)
@@ -381,6 +408,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
     func loadCurrent() {
         let item = queue[index]
         finishedCurrent = false
+        if model.playFailure != nil { model.playFailure = nil }
         loaded = false
         changing = false
         markers = PlaybackMarkers()
@@ -392,6 +420,8 @@ final class PlayerController: NSObject, NSWindowDelegate {
         model.next = nil
         model.title = item.title
         model.subtitle = item.subtitle
+        // pas encore de fenêtre (elle vient avec la première image) : on montre l'ouverture dans la bibliothèque
+        if window == nil { PlaybackNotice.shared.connecting(item.title) { [weak self] in self?.close() } }
         model.position = 0
         model.duration = 0
         model.info = nil
@@ -582,6 +612,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
             self.model.chapters = chapters
             if duration > 0 { self.model.duration = duration }
             self.loaded = true
+            self.openFailures = 0
             self.refresh()
         }
     }
@@ -811,9 +842,15 @@ final class PlayerController: NSObject, NSWindowDelegate {
     }
 
     /// Ferme la lecture : progression sauvegardée, mpv arrêté (sa fenêtre se ferme), retour à la bibliothèque.
+    func castTo(_ device: CastDevice) {
+        saveProgress()
+        CastController.shared.castFromPlayer(to: device)
+    }
+
     func close() {
         guard !closing else { return }
         closing = true
+        if window == nil, PlaybackNotice.shared.notice?.failed != true { PlaybackNotice.shared.clear() }
         saveProgress()
         finishedCurrent = true
         idleTimer?.invalidate()

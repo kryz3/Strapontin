@@ -9,7 +9,7 @@ private struct FakeSource: IndexerSource {
     var tvCategories: [Int] = [5000]
 
     func result() throws -> [TorznabItem] {
-        if fails { throw TorznabError.unreachable("source.exemple") }
+        if fails { throw TorznabError.unreachable("source.exemple", reason: "pas de réponse à temps") }
         return items
     }
     func search(_ query: String, categories: [Int], limit: Int, offset: Int) async throws -> [TorznabItem] { try result() }
@@ -56,7 +56,13 @@ final class IndexerPoolTests: XCTestCase {
         do {
             _ = try await pool.search("", kind: nil)
             XCTFail("aurait dû échouer")
-        } catch {}
+        } catch {
+            // chaque source dit pourquoi, une par ligne
+            let m = error.localizedDescription
+            XCTAssertTrue(m.hasPrefix("Aucune source n'a répondu :"), m)
+            XCTAssertTrue(m.contains("• A : L'indexeur source.exemple ne répond pas : pas de réponse à temps."), m)
+            XCTAssertTrue(m.contains("• B :"), m)
+        }
     }
 
     func testEmptyPoolAsksForSettings() async {

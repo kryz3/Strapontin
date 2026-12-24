@@ -77,8 +77,15 @@ public actor IndexerPool {
     public let entries: [Entry]
     /// Sources en échec lors de la dernière recherche : nom → message.
     public private(set) var failures: [(name: String, message: String)] = []
+    /// Les mêmes, par identifiant de source, avec l'erreur (pour réagir : définition à mettre à jour, case à cocher…).
+    public private(set) var failedSources: [(id: String, error: Error)] = []
 
-    public init(_ entries: [Entry]) { self.entries = entries; names = entries.map(\.name) }
+    /// Santé des sources d'une recherche à l'autre (mises de côté) ; nil = chaque recherche interroge tout.
+    public let health: SourceHealth?
+
+    public init(_ entries: [Entry], health: SourceHealth? = nil) {
+        self.entries = entries; names = entries.map(\.name); self.health = health
+    }
 
     public var isEmpty: Bool { entries.isEmpty }
     public nonisolated let names: [String]
@@ -127,6 +134,14 @@ public actor IndexerPool {
     public struct NoAnswer: LocalizedError {
         public var errorDescription: String? { "aucune réponse" }
     }
+    /// Aucune source n'a répondu : la raison de chacune, une par ligne.
+    public struct AllSourcesFailed: LocalizedError {
+        public var failures: [(name: String, message: String)]
+        public var errorDescription: String? {
+            "Aucune source n'a répondu :\n" + failures.map { "• \($0.name) : \($0.message)" }.joined(separator: "\n")
+        }
+    }
+
     public struct SourceTimeout: LocalizedError {
         public var errorDescription: String? { "pas de réponse à temps" }
     }
@@ -147,11 +162,30 @@ public actor IndexerPool {
     /// Ce que chaque source a répondu à la dernière recherche (« Site : 12 », « Site : échec (…) »), pour le journal.
     public private(set) var report: [String] = []
 
+    /// Mise de côté : la source n'est pas interrogée, et on dit jusqu'à quand.
+    public struct Sidelined: LocalizedError {
+        public var until: Date, reason: String
+        public var errorDescription: String? {
+            let f = DateFormatter(); f.locale = Locale(identifier: "fr_FR"); f.dateFormat = "HH:mm"
+            return "mise de côté jusqu'à \(f.string(from: until)) après 3 échecs (\(reason))"
+        }
+    }
+
     private func gather(_ op: @escaping @Sendable (any IndexerSource) async throws -> [TorznabItem]) async throws -> [TorznabItem] {
         guard !entries.isEmpty else { throw TorznabError.noKey }
+        // les sources mises de côté ne sont pas attendues (sauf si toutes le sont : mieux vaut essayer que rien)
+        var paused: [Int: Sidelined] = [:]
+        if let health {
+            for (i, e) in entries.enumerated() {
+                if let u = await health.sidelinedUntil(e.id) {
+                    paused[i] = Sidelined(until: u, reason: await health.state(e.id).lastError ?? "")
+                }
+            }
+            if paused.count == entries.count { paused = [:] }
+        }
         let limit = timeout
         let (outcomes, durations): ([Result<[TorznabItem], Error>], [TimeInterval]) = await withTaskGroup(of: (Int, Result<[TorznabItem], Error>, TimeInterval).self) { group in
-            for (i, e) in entries.enumerated() {
+            for (i, e) in entries.enumerated() where paused[i] == nil {
                 group.addTask {
                     let t0 = Date()
                     do { return (i, .success(try await Self.withTimeout(limit) { try await op(e.source) }), Date().timeIntervalSince(t0)) }
@@ -161,29 +195,59 @@ public actor IndexerPool {
             var out = [Result<[TorznabItem], Error>?](repeating: nil, count: entries.count)
             var times = [TimeInterval](repeating: -1, count: entries.count)
             for await (i, r, t) in group { out[i] = r; times[i] = t }
+            for (i, p) in paused { out[i] = .failure(p) }
             // une source sans réponse est dite comme telle, jamais confondue avec la suivante
             return (out.map { $0 ?? .failure(NoAnswer()) }, times)
         }
         var lists: [[TorznabItem]] = []
         var failed: [(name: String, message: String)] = []
+        var failedIds: [(id: String, error: Error)] = []
         var lines: [String] = []
         var firstError: Error?
         for (n, (e, r)) in zip(entries, outcomes).enumerated() {
             let dt = n < durations.count ? String(format: " en %.1f s", durations[n]) : ""
             switch r {
             case .success(let items):
+                await health?.succeeded(e.id)
                 lists.append(items.map { var it = $0; it.sourceId = e.id; return it })
                 lines.append("\(e.name) : \(items.count)\(dt)")
             case .failure(let err):
+                // une case « Je suis humain » à cocher n'est pas une panne : c'est à toi de jouer
+                if let health, !(err is Sidelined), !Self.waitsForUser(err) {
+                    await health.failed(e.id, reason: Self.shortReason(err))
+                }
                 failed.append((e.name, err.localizedDescription))
+                failedIds.append((e.id, err))
                 lines.append("\(e.name) : échec (\(err.localizedDescription))\(dt)")
                 firstError = firstError ?? err
             }
         }
         failures = failed
+        failedSources = failedIds
         report = lines
-        if lists.isEmpty, let firstError { throw firstError }
+        // toutes en panne : chacune dit pourquoi (pas seulement la première)
+        if lists.isEmpty, let firstError { throw failed.count > 1 ? AllSourcesFailed(failures: failed) : firstError }
         return Self.merge(lists)
+    }
+
+    static func waitsForUser(_ e: Error) -> Bool {
+        if case .needsHuman = e as? SiteIndexerError { return true }
+        if case .allAddressesFailed(let first, _, _) = e as? SiteIndexerError, case .needsHuman = first { return true }
+        return false
+    }
+
+    /// La raison, courte (pour « mise de côté après 3 échecs (…) »).
+    static func shortReason(_ e: Error) -> String {
+        let m = e.localizedDescription
+        var first = m.split(separator: "\n").first.map(String.init) ?? m
+        // « hôte ne répond pas : cause, précisions » → « hôte ne répond pas : cause »
+        let parts = first.components(separatedBy: " : ")
+        if parts.count > 2 { first = parts.prefix(2).joined(separator: " : ") }
+        if let comma = first.range(of: ", ", range: (first.range(of: " : ")?.upperBound ?? first.startIndex)..<first.endIndex) {
+            first = String(first[..<comma.lowerBound])
+        }
+        if first.hasSuffix(".") { first.removeLast() }
+        return first.count > 120 ? String(first.prefix(117)) + "…" : first
     }
 
     /// Réunit les listes dans l'ordre de priorité, sans doublon.

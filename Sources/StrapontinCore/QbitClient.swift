@@ -7,7 +7,7 @@ public enum QbitError: LocalizedError {
         case .unreachable(let u): return "qBittorrent injoignable à \(u). L'interface Web est-elle activée ?"
         case .badLogin: return "Identifiants qBittorrent refusés."
         case .banned: return "qBittorrent a bloqué l'adresse après trop d'échecs de connexion."
-        case .http(let c, let t): return "qBittorrent a répondu \(c) : \(t)"
+        case .http(let c, let t): return "qBittorrent répond \(c) (\(NetworkReason.http(c)))" + (t.isEmpty ? "." : " : \(t)")
         }
     }
 }
@@ -24,11 +24,14 @@ public struct Torrent: Identifiable, Hashable, Sendable {
     public var savePath: String
     public var contentPath: String
     public var addedOn: Double
+    /// Pourquoi le moteur a arrêté ce torrent, en clair (nil = pas d'erreur).
+    public var problem: String?
 
     public init(hash: String, name: String, progress: Double, state: String, dlspeed: Int64, eta: Int64, size: Int64,
-                savePath: String, contentPath: String, addedOn: Double) {
+                savePath: String, contentPath: String, addedOn: Double, problem: String? = nil) {
         self.hash = hash; self.name = name; self.progress = progress; self.state = state; self.dlspeed = dlspeed
         self.eta = eta; self.size = size; self.savePath = savePath; self.contentPath = contentPath; self.addedOn = addedOn
+        self.problem = problem
     }
 
     public var isDone: Bool {
@@ -131,7 +134,8 @@ public actor QbitClient {
                     progress: (t["progress"] as? NSNumber)?.doubleValue ?? 0, state: t["state"] as? String ?? "",
                     dlspeed: i64(t["dlspeed"]), eta: i64(t["eta"]), size: i64(t["size"]),
                     savePath: t["save_path"] as? String ?? "", contentPath: t["content_path"] as? String ?? "",
-                    addedOn: (t["added_on"] as? NSNumber)?.doubleValue ?? 0)
+                    addedOn: (t["added_on"] as? NSNumber)?.doubleValue ?? 0,
+                    problem: DownloadProblem.qbittorrent(state: t["state"] as? String ?? "", savePath: t["save_path"] as? String ?? ""))
         }
     }
 

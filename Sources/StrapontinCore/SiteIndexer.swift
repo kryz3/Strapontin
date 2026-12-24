@@ -1,17 +1,72 @@
 import Foundation
 import SwiftSoup
 
-public enum SiteIndexerError: LocalizedError {
-    case needsLogin, unsupportedMethod, unreachable(String), http(Int), challenge(String), noMagnet
+public indirect enum SiteIndexerError: LocalizedError, Equatable {
+    case needsLogin
+    /// Méthode de recherche que le moteur ne sait pas faire (ni GET ni POST).
+    case unsupportedMethod(String)
+    /// Hôte, et la vraie cause réseau (DNS, délai, TLS…).
+    case unreachable(String, reason: String)
+    case http(Int, host: String)
+    case challenge(String)
+    /// Le site demande de cocher « Je suis humain » : il faut ouvrir la vérification et cliquer une fois.
+    case needsHuman(String)
+    /// Le site répond, mais sa page ne correspond plus à la définition (aucune ligne de résultats reconnue).
+    case layoutChanged(String)
+    case noMagnet
+    /// Toutes les adresses ont échoué : l'erreur de la première (celle des réglages si elle est forcée), et les autres.
+    case allAddressesFailed(first: SiteIndexerError, forced: String?, others: [String])
 
     public var errorDescription: String? {
         switch self {
         case .needsLogin: return "Ce site demande un compte : seuls les sites publics sont gérés comme source « site »."
-        case .unsupportedMethod: return "Ce site cherche par formulaire (POST) : pas encore géré."
-        case .unreachable(let h): return "Site injoignable (\(h)). L'adresse a peut-être changé : mets la nouvelle dans les réglages."
-        case .http(let c): return "Le site a répondu \(c). L'adresse a peut-être changé."
-        case .challenge(let h): return "\(h) affiche une vérification anti-robot : il ne peut pas être lu automatiquement pour l'instant."
+        case .unsupportedMethod(let m): return "Ce site cherche avec la méthode « \(m.uppercased()) », que Strapontin ne gère pas."
+        case .unreachable(let h, let reason): return "\(h) ne répond pas : \(reason)."
+        case .http(let c, let h): return "\(h) répond \(c) (\(NetworkReason.http(c)))."
+        case .challenge(let h):
+            if SiteAccess.solver != nil {
+                return "\(h) est protégé par Cloudflare, et même le navigateur intégré n'a pas pu passer la vérification. Réessaie plus tard, ou choisis un autre site."
+            }
+            return "\(h) est protégé par Cloudflare (vérification anti-robot) : Strapontin ne peut pas le lire. Désactive cette source ou choisis un autre site."
+        case .needsHuman(let h):
+            return "\(h) demande de cocher « Je suis humain » : ouvre la vérification et coche la case, une fois suffit."
+        case .layoutChanged(let h):
+            return "\(h) répond, mais sa page ne correspond plus à la définition Prowlarr (aucun résultat reconnu). Mets la définition à jour dans les réglages, ou retire ce site."
         case .noMagnet: return "Lien de téléchargement introuvable sur la page du torrent."
+        case .allAddressesFailed(let first, let forced, let others):
+            var s = first.errorDescription ?? ""
+            if let forced { s = "L'adresse mise dans les réglages (\(forced)) ne marche pas : " + s }
+            if others.isEmpty {
+                if forced != nil { s += " La définition ne propose pas d'autre adresse : vide le champ « Adresse du site » ou mets la nouvelle." }
+            } else {
+                s += " Autres adresses de la définition essayées, sans succès : " + others.joined(separator: " ; ") + "."
+            }
+            return s
+        }
+    }
+
+    /// Échec qui ne passera pas en réessayant (le site est protégé, ou le moteur ne sait pas le lire).
+    public var isPermanent: Bool {
+        switch self {
+        // « page non reconnue » n'en fait pas partie : elle peut venir d'un site momentanément vide
+        case .needsLogin, .unsupportedMethod, .challenge: return true
+        case .allAddressesFailed(let first, _, let others):
+            // toutes les adresses derrière Cloudflare
+            guard case .challenge = first else { return false }
+            return others.allSatisfy { $0.contains("Cloudflare") }
+        default: return false
+        }
+    }
+
+    /// Court, pour la liste des adresses essayées.
+    var short: String {
+        switch self {
+        case .unreachable(let h, let r): return "\(h) (\(r))"
+        case .http(let c, let h): return "\(h) (\(c))"
+        case .challenge(let h): return "\(h) (Cloudflare)"
+        case .needsHuman(let h): return "\(h) (case « Je suis humain » à cocher)"
+        case .layoutChanged(let h): return "\(h) (page non reconnue)"
+        default: return errorDescription ?? ""
         }
     }
 }
@@ -22,17 +77,42 @@ public actor SiteIndexer: IndexerSource {
     public nonisolated let tvCategories: [Int]
     let definition: SiteDefinition
     let base: URL
+    let forced: Bool
     let session: URLSession
+    /// Adresse de repli qui a marché (celle des réglages ne répondant plus) : essayée en premier ensuite.
+    private var working: URL?
+    /// Dernière vérification « la page des derniers ajouts se lit » : sert à distinguer « rien pour ce titre »
+    /// de « la page ne correspond plus à la définition ».
+    private var layoutCheck: (date: Date, readable: Bool)?
+
+    /// L'adresse réellement utilisée (celle des réglages, ou une adresse de repli de la définition).
+    public var activeAddress: String { (working ?? base).host ?? (working ?? base).absoluteString }
+
+    static func normalize(_ s: String) -> URL? {
+        var a = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !a.isEmpty else { return nil }
+        if !a.contains("://") { a = "https://" + a }
+        if !a.hasSuffix("/") { a += "/" }
+        return URL(string: a)
+    }
+
+    /// Adresses à essayer, dans l'ordre : celle qui a marché, celle des réglages, puis celles de la définition.
+    var candidates: [URL] {
+        var out: [URL] = []
+        for u in [working, base].compactMap({ $0 }) + definition.links.compactMap(Self.normalize) where !out.contains(u) {
+            out.append(u)
+        }
+        return Array(out.prefix(4))
+    }
 
     /// `address` : adresse du site (vide = la première de la définition ; les sites publics changent souvent de domaine).
     public init(definition: SiteDefinition, address: String, movieCategories: [Int] = [], tvCategories: [Int] = [],
                 protocolClasses: [AnyClass]? = nil) {
         self.definition = definition
-        var a = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        if a.isEmpty { a = definition.links.first ?? "" }
-        if !a.contains("://") { a = "https://" + a }
-        if !a.hasSuffix("/") { a += "/" }
-        base = URL(string: a) ?? URL(string: "https://invalid.invalid/")!
+        let given = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        base = Self.normalize(given.isEmpty ? (definition.links.first ?? "") : given) ?? URL(string: "https://invalid.invalid/")!
+        // adresse forcée dans les réglages, et différente de celle de la définition
+        forced = !given.isEmpty && Self.normalize(given) != definition.links.first.flatMap(Self.normalize)
         self.movieCategories = movieCategories.isEmpty ? TorznabClient.defaultMovieCategories : movieCategories
         self.tvCategories = tvCategories.isEmpty ? TorznabClient.defaultTVCategories : tvCategories
         let cfg = URLSessionConfiguration.default
@@ -84,24 +164,54 @@ public actor SiteIndexer: IndexerSource {
         return items.filter { $0.categories.isEmpty || $0.categories.contains { families.contains($0 / 1000) } }
     }
 
-    func values(keywords: String) -> [String: String] {
+    func values(keywords: String, base: URL? = nil) -> [String: String] {
         var v: [String: String] = [:]
         for (k, d) in definition.settings { v["Config." + k] = d }
         let kw = SiteFilters.apply(definition.keywordsFilters, to: keywords.trimmingCharacters(in: .whitespaces))
         v["Keywords"] = kw
         v["Query.Keywords"] = kw
-        v["Config.sitelink"] = base.absoluteString
+        v["Config.sitelink"] = (base ?? working ?? self.base).absoluteString
         return v
     }
 
+    /// Une page de résultats lue : les résultats, et le nombre de lignes trouvées par le sélecteur de la définition.
+    struct Page { var items: [TorznabItem]; var rows: Int }
+
     func run(keywords: String) async throws -> [TorznabItem] {
         guard !definition.requiresLogin else { throw SiteIndexerError.needsLogin }
-        guard definition.searchMethod == "get" else { throw SiteIndexerError.unsupportedMethod }
-        let v = values(keywords: keywords)
+        let started = Date()
+        var failures: [(URL, SiteIndexerError)] = []
+        for (n, site) in candidates.enumerated() {
+            // les adresses de repli : seulement s'il reste du temps (la recherche entière a un délai)
+            if n > 0, Date().timeIntervalSince(started) > 12 { break }
+            do {
+                let found = try await run(keywords: keywords, base: site)
+                if site != base || working != nil { working = site == base ? nil : site }
+                return found
+            } catch let e as SiteIndexerError {
+                switch e {
+                case .unreachable, .http, .challenge: failures.append((site, e))
+                case .needsHuman: throw e   // une case à cocher : la montrer plutôt que d'essayer ailleurs
+                default: throw e   // la définition elle-même : une autre adresse n'y changera rien
+                }
+            }
+        }
+        guard let first = failures.first else { throw SiteIndexerError.unreachable(base.host ?? "", reason: "aucune adresse") }
+        let primary = failures.first { $0.0 == base } ?? first
+        let others = failures.filter { $0.0 != primary.0 }.map(\.1.short)
+        if failures.count == 1, !forced { throw primary.1 }
+        throw SiteIndexerError.allAddressesFailed(first: primary.1, forced: forced && primary.0 == base ? base.host : nil,
+                                                  others: others)
+    }
+
+    func run(keywords: String, base site: URL) async throws -> [TorznabItem] {
+        let v = values(keywords: keywords, base: site)
+        let method = SiteTemplate.render(definition.searchMethod, v).trimmingCharacters(in: .whitespaces).lowercased()
+        guard method == "get" || method == "post" || method.isEmpty else { throw SiteIndexerError.unsupportedMethod(method) }
         // plusieurs pages de recherche (page 2, ou une par catégorie) : les deux premières, sans doublon
         var urls: [URL] = []
         for p in definition.searchPaths {
-            let u = searchURL(v, path: p)
+            let u = searchURL(v, path: p, base: site, post: method == "post")
             if !urls.contains(u) { urls.append(u) }
             if urls.count == 2 { break }
         }
@@ -110,18 +220,51 @@ public actor SiteIndexer: IndexerSource {
             if n > 0, definition.requestDelay > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(min(definition.requestDelay, 3) * 1_000_000_000))
             }
-            let items: [TorznabItem]
+            let page: Page
             do {
-                let body = try await get(url)
-                items = definition.responseJSON ? try parse(json: body, values: v) : try parse(html: body, values: v)
+                let body = try await get(url, form: method == "post" ? formBody(v) : nil)
+                page = try parsePage(body, values: v)
             } catch { if n == 0 { throw error } else { break } }
-            for it in items where ids.insert(it.id).inserted { all.append(it) }
-            if items.isEmpty { break }
+            // rien de lu : soit le site n'a rien pour ce titre, soit sa page ne colle plus à la définition.
+            // La page des derniers ajouts tranche (elle a toujours des résultats).
+            if n == 0, page.items.isEmpty {
+                let latest = keywords.trimmingCharacters(in: .whitespaces).isEmpty
+                    ? false : ((try? await latestReadable(site)) ?? true)
+                if !latest { throw SiteIndexerError.layoutChanged(site.host ?? "") }
+            }
+            for it in page.items where ids.insert(it.id).inserted { all.append(it) }
+            if page.items.isEmpty { break }
         }
         return all
     }
 
-    func searchURL(_ v: [String: String], path template: String? = nil) -> URL {
+    /// Rien trouvé pour un titre : la page des derniers ajouts se lit-elle ? Si non, c'est la page qui a changé,
+    /// pas le titre qui manque. Gardé une heure.
+    func latestReadable(_ site: URL) async throws -> Bool {
+        if let c = layoutCheck, Date().timeIntervalSince(c.date) < 3600 { return c.readable }
+        let v = values(keywords: "", base: site)
+        let method = SiteTemplate.render(definition.searchMethod, v).trimmingCharacters(in: .whitespaces).lowercased()
+        let url = searchURL(v, path: definition.searchPath, base: site, post: method == "post")
+        let page = try parsePage(try await get(url, form: method == "post" ? formBody(v) : nil), values: v)
+        let readable = !page.items.isEmpty
+        layoutCheck = (Date(), readable)
+        return readable
+    }
+
+    func parsePage(_ body: String, values v: [String: String]) throws -> Page {
+        var rows = 0
+        let items = definition.responseJSON ? try parse(json: body, values: v, rows: &rows) : try parse(html: body, values: v, rows: &rows)
+        return Page(items: items, rows: rows)
+    }
+
+    func formBody(_ v: [String: String]) -> Data {
+        var c = URLComponents()
+        c.queryItems = definition.searchInputs.filter { $0.0 != "$raw" }.map { URLQueryItem(name: $0.0, value: SiteTemplate.render($0.1, v)) }
+        return Data((c.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
+    }
+
+    func searchURL(_ v: [String: String], path template: String? = nil, base site: URL? = nil, post: Bool = false) -> URL {
+        let site = site ?? working ?? base
         // les mots-clés vont dans le chemin : on les encode avant de rendre le modèle
         var pathValues = v
         for k in ["Keywords", "Query.Keywords"] {
@@ -129,8 +272,9 @@ public actor SiteIndexer: IndexerSource {
         }
         var path = SiteTemplate.render(template ?? definition.searchPath, pathValues)
         if path.hasPrefix("/") { path.removeFirst() }
-        var url = URL(string: path, relativeTo: base)?.absoluteURL ?? base
-        let inputs = definition.searchInputs.map { URLQueryItem(name: $0.0, value: SiteTemplate.render($0.1, v)) }
+        var url = URL(string: path, relativeTo: site)?.absoluteURL ?? site
+        // POST : les champs vont dans le corps de la requête, pas dans l'adresse
+        let inputs = post ? [] : definition.searchInputs.map { URLQueryItem(name: $0.0, value: SiteTemplate.render($0.1, v)) }
             .filter { !($0.value ?? "").isEmpty || $0.name != "$raw" }
         if !inputs.isEmpty, var c = URLComponents(url: url, resolvingAgainstBaseURL: true) {
             c.queryItems = (c.queryItems ?? []) + inputs.filter { $0.name != "$raw" }
@@ -139,30 +283,102 @@ public actor SiteIndexer: IndexerSource {
         return url
     }
 
-    func get(_ url: URL) async throws -> String {
-        let data: Data, resp: URLResponse
-        do { (data, resp) = try await session.data(from: url) } catch { throw SiteIndexerError.unreachable(url.host ?? url.absoluteString) }
-        let http = resp as? HTTPURLResponse
-        let code = http?.statusCode ?? 0
-        let body = String(decoding: data, as: UTF8.self)
-        if Self.isChallenge(body, headers: http) { throw SiteIndexerError.challenge(url.host ?? "Le site") }
-        guard code < 400 else { throw SiteIndexerError.http(code) }
-        return body
+    func get(_ url: URL, form: Data? = nil) async throws -> String {
+        var req = URLRequest(url: url)
+        if let form {
+            req.httpMethod = "POST"
+            req.httpBody = form
+            req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, code) = try await load(req)
+        guard code < 400 else { throw SiteIndexerError.http(code, host: url.host ?? "Le site") }
+        return String(decoding: data, as: UTF8.self)
     }
 
-    static func isChallenge(_ body: String, headers: HTTPURLResponse?) -> Bool {
-        if headers?.value(forHTTPHeaderField: "cf-mitigated") == "challenge" { return true }
-        let head = body.prefix(4000).lowercased()
-        return head.contains("just a moment...") || head.contains("cf-chl-") || head.contains("challenge-platform")
-            || head.contains("ddos-guard")
+    /// Une requête, avec ce qu'il faut pour passer une vérification anti-robot :
+    /// 1. telle quelle (identité de navigateur) ; 2. avec une identité neutre (bien des API bloquent un « faux Safari ») ;
+    /// 3. par un vrai navigateur (FlareSolverr, puis celui de l'app). Ce qui a marché pour un hôte sert ensuite d'emblée.
+    func load(_ req: URLRequest) async throws -> (Data, Int) {
+        let url = req.url!
+        let host = url.host ?? "Le site"
+        if SiteAccess.usesBrowser(host), let solver = SiteAccess.solver { return try await solve(req, with: solver) }
+        var req = req
+        if SiteAccess.usesPlain(host) { req.setValue(SiteAccess.plainAgent, forHTTPHeaderField: "User-Agent") }
+        let (data, http) = try await send(req)
+        guard SiteAccess.isChallenge(String(decoding: data.prefix(4000), as: UTF8.self), headers: http) else {
+            return (data, http?.statusCode ?? 0)
+        }
+        if !SiteAccess.usesPlain(host) {
+            req.setValue(SiteAccess.plainAgent, forHTTPHeaderField: "User-Agent")
+            if let (d2, h2) = try? await send(req),
+               !SiteAccess.isChallenge(String(decoding: d2.prefix(4000), as: UTF8.self), headers: h2) {
+                SiteAccess.remember(plain: host)
+                return (d2, h2?.statusCode ?? 0)
+            }
+        }
+        guard let solver = SiteAccess.solver else { throw SiteIndexerError.challenge(host) }
+        return try await solve(req, with: solver)
     }
+
+    private func send(_ req: URLRequest) async throws -> (Data, HTTPURLResponse?) {
+        try await Self.send(req, session: session)
+    }
+
+    /// Une requête ; si le DNS du système ne trouve pas le site, le DNS de secours chiffré essaie (voir SecureDNS).
+    static func send(_ req: URLRequest, session: URLSession) async throws -> (Data, HTTPURLResponse?) {
+        let host = req.url?.host ?? req.url?.absoluteString ?? ""
+        if SecureDNS.usedHosts[host] != nil, let r = try? await SecureDNS.send(req) { return (r.0, r.1) }
+        do {
+            if SecureDNS.simulatedBlocked.contains(host) { throw URLError(.cannotFindHost) }
+            let (d, r) = try await session.data(for: req)
+            return (d, r as? HTTPURLResponse)
+        } catch {
+            guard SecureDNS.isLookupFailure(error) else {
+                throw SiteIndexerError.unreachable(host, reason: NetworkReason.describe(error))
+            }
+            do {
+                let (d, r) = try await SecureDNS.send(req)
+                return (d, r)
+            } catch {
+                throw SiteIndexerError.unreachable(host, reason: SecureDNS.deadDomain)
+            }
+        }
+    }
+
+    private func solve(_ req: URLRequest, with solver: ChallengeSolver) async throws -> (Data, Int) {
+        let host = req.url?.host ?? "Le site"
+        do {
+            let (d, code) = try await solver.fetch(req.url!, form: req.httpMethod == "POST" ? req.httpBody : nil)
+            if SiteAccess.isChallenge(String(decoding: d.prefix(4000), as: UTF8.self), headers: nil) {
+                throw SiteIndexerError.challenge(host)
+            }
+            SiteAccess.remember(browser: host)
+            SiteAccess.noteSolved(host)
+            return (d, code)
+        } catch is NeedsHuman {
+            throw SiteIndexerError.needsHuman(host)
+        } catch let e as SiteIndexerError {
+            throw e
+        } catch {
+            throw SiteIndexerError.challenge(host)
+        }
+    }
+
+    static func isChallenge(_ body: String, headers: HTTPURLResponse?) -> Bool { SiteAccess.isChallenge(body, headers: headers) }
 
     // MARK: lecture de la page de résultats
 
     func parse(html: String, values: [String: String]) throws -> [TorznabItem] {
-        let doc = try SwiftSoup.parse(html, base.absoluteString)
+        var rows = 0
+        return try parse(html: html, values: values, rows: &rows)
+    }
+
+    func parse(html: String, values: [String: String], rows count: inout Int) throws -> [TorznabItem] {
+        let doc = try SwiftSoup.parse(html, values["Config.sitelink"] ?? base.absoluteString)
         var out: [TorznabItem] = []
-        for row in try doc.select(SiteTemplate.render(definition.rowsSelector, values)).array() {
+        let found = try doc.select(SiteTemplate.render(definition.rowsSelector, values)).array()
+        count = found.count
+        for row in found {
             var v = values
             var ok = true
             for f in definition.fields {
@@ -202,6 +418,11 @@ public actor SiteIndexer: IndexerSource {
     // MARK: lecture d'une réponse JSON (API)
 
     func parse(json body: String, values: [String: String]) throws -> [TorznabItem] {
+        var rows = 0
+        return try parse(json: body, values: values, rows: &rows)
+    }
+
+    func parse(json body: String, values: [String: String], rows count: inout Int) throws -> [TorznabItem] {
         guard let root = try? JSONSerialization.jsonObject(with: Data(body.utf8), options: [.fragmentsAllowed]) else {
             throw TorznabError.notTorznab
         }
@@ -222,6 +443,7 @@ public actor SiteIndexer: IndexerSource {
                 rows.append((r, nil))
             }
         }
+        count = rows.count
         var out: [TorznabItem] = []
         for (row, parent) in rows {
             var v = values
@@ -235,7 +457,7 @@ public actor SiteIndexer: IndexerSource {
             }
             guard ok, let item = item(from: v) else { continue }
             // l'API d'un grand site répond une ligne factice quand il n'y a rien
-            if let h = item.infoHash, h.allSatisfy({ $0 == "0" }) { continue }
+            if let h = item.infoHash, h.allSatisfy({ $0 == "0" }) { count -= 1; continue }
             out.append(item)
         }
         return out
@@ -280,17 +502,17 @@ public actor SiteIndexer: IndexerSource {
         }
     }
 
-    func absolute(_ s: String?) -> String? {
+    func absolute(_ s: String?, site: String? = nil) -> String? {
         guard let s, !s.isEmpty else { return nil }
         if s.hasPrefix("magnet:") { return s }
-        return URL(string: s, relativeTo: base)?.absoluteString
+        return URL(string: s, relativeTo: site.flatMap(URL.init(string:)) ?? working ?? base)?.absoluteString
     }
 
     func item(from v: [String: String]) -> TorznabItem? {
         func r(_ k: String) -> String? { v["Result." + k].flatMap { $0.isEmpty ? nil : $0 } }
         guard let title = r("title") else { return nil }
-        let download = absolute(r("download") ?? r("magnet"))
-        let details = absolute(r("details") ?? r("comments"))
+        let download = absolute(r("download") ?? r("magnet"), site: v["Config.sitelink"])
+        let details = absolute(r("details") ?? r("comments"), site: v["Config.sitelink"])
         guard download != nil || details != nil else { return nil }
         var cats: [Int] = []
         if let c = r("category") { cats = c.split(separator: ",").compactMap { definition.categoryMap[String($0)] ?? Int($0) } }
@@ -349,9 +571,7 @@ public actor SiteIndexer: IndexerSource {
     }
 
     func torrentFile(_ url: URL, name: String) async throws -> TorrentPayload {
-        let data: Data, resp: URLResponse
-        do { (data, resp) = try await session.data(from: url) } catch { throw SiteIndexerError.unreachable(url.host ?? "") }
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let (data, code) = try await load(URLRequest(url: url))
         guard code < 400, data.first == UInt8(ascii: "d") else { throw SiteIndexerError.noMagnet }
         let safe = name.components(separatedBy: CharacterSet(charactersIn: "/\\:")).joined(separator: "_")
         return .file(data, name: safe + ".torrent")

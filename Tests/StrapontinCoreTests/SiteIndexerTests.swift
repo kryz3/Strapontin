@@ -166,12 +166,12 @@ final class SiteIndexerTests: XCTestCase {
     func testAntiBotPageIsReported() async throws {
         let s = SiteIndexer(definition: try SiteDefinition(yaml: Self.yaml), address: "https://protege.test",
                             protocolClasses: [StubSite.self])
-        do {
-            _ = try await s.search("x", categories: [], limit: 10, offset: 0)
-            XCTFail("aurait dû échouer")
-        } catch {
-            guard case .challenge? = error as? SiteIndexerError else { return XCTFail("\(error)") }
-        }
+        // l'adresse forcée est protégée : on retombe sur celle de la définition, qui se lit
+        let items = try await s.search("x", categories: [], limit: 10, offset: 0)
+        XCTAssertFalse(items.isEmpty)
+        let active = await s.activeAddress
+        XCTAssertEqual(active, "site.test")
+        // protégée sans autre adresse : voir SiteSourcesTests.testCloudflareIsPermanentAndSaidPlainly
     }
 
     func testLoginSitesAreRefused() async throws {
