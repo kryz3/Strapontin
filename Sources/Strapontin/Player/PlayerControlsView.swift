@@ -72,6 +72,8 @@ struct PlayerControlsView: View {
     @ObservedObject var model: PlayerModel
     let actions: PlayerActions
     @State private var showTracks = false
+    /// Panneau « Regarder sur la télé » ouvert : les contrôles restent affichés (sinon il se fermait avec eux).
+    @State private var showCast = false
 
     var body: some View {
         ZStack {
@@ -80,7 +82,7 @@ struct PlayerControlsView: View {
                 .onTapGesture(count: 2) { actions.toggleFullScreen() }
                 .onTapGesture { actions.togglePause() }
 
-            if model.controlsVisible || showTracks {
+            if model.controlsVisible || showTracks || showCast {
                 LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0), .init(color: .clear, location: 0.22),
                                        .init(color: .clear, location: 0.55), .init(color: .black.opacity(0.8), location: 1)],
                                startPoint: .top, endPoint: .bottom)
@@ -109,7 +111,7 @@ struct PlayerControlsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             .padding(.trailing, 44)
             // au-dessus de la barre de temps quand les contrôles sont là
-            .padding(.bottom, model.controlsVisible || showTracks ? 178 : 40)
+            .padding(.bottom, model.controlsVisible || showTracks || showCast ? 178 : 40)
             .animation(.easeInOut(duration: 0.25), value: model.next == nil)
             .animation(.easeInOut(duration: 0.25), value: model.skip)
             .opacity(model.scrubbing || model.episodesOpen ? 0 : 1)
@@ -327,7 +329,7 @@ struct PlayerControlsView: View {
                         TracksPanel(audio: model.audioTracks, subs: model.subTracks, qualities: live.qualities,
                                     currentQuality: live.currentQuality, selectQuality: actions.selectQuality) { t, type in actions.select(t, type: type) }
                     }
-                    CastButton(actions: actions)
+                    CastButton(actions: actions, open: $showCast)
                     VolumeControl(volume: model.volume, muted: model.muted, set: actions.setVolume, mute: actions.toggleMute)
                     Button(action: actions.toggleMini) {
                         Image(systemName: model.mini ? "pip.exit" : "pip.enter").font(.system(size: 14, weight: .bold))
@@ -447,7 +449,7 @@ struct PlayerControlsView: View {
                     }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                     .help("Vitesse de lecture")
-                    CastButton(actions: actions)
+                    CastButton(actions: actions, open: $showCast)
                     VolumeControl(volume: model.volume, muted: model.muted, set: actions.setVolume, mute: actions.toggleMute)
                     Button(action: actions.toggleMini) {
                         Image(systemName: model.mini ? "pip.exit" : "pip.enter").font(.system(size: 14, weight: .bold))
@@ -909,7 +911,7 @@ struct ShortcutsHelp: View {
 /// Bouton « Regarder sur la télé » du lecteur : la liste des télés, puis l'envoi.
 struct CastButton: View {
     let actions: PlayerActions
-    @State private var open = false
+    @Binding var open: Bool
     var body: some View {
         Button { open.toggle() } label: { Image(systemName: "tv").font(.system(size: 14, weight: .bold)) }
             .buttonStyle(GlassCircle(size: 38))
