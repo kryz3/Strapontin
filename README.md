@@ -2,191 +2,194 @@
 
 # Strapontin
 
-**Ta vidéothèque sur Mac, façon Apple TV, lue sans perte.**
+**Your video library on the Mac, Apple TV style, played without loss.**
 
-Strapontin est une app macOS native (SwiftUI) pour regarder tes films et séries. La vidéo est décodée par
-[libmpv](https://mpv.io), directement depuis le fichier : pas de serveur, pas de transcodage, pas de recompression.
-Les fiches (affiches, résumés, distribution, épisodes) viennent de [TMDb](https://www.themoviedb.org).
+Strapontin is a native macOS app (SwiftUI) to watch your films and series. Video is decoded by
+[libmpv](https://mpv.io) straight from the file: no server, no transcoding, no recompression.
+Metadata (posters, synopses, cast, episodes) comes from [TMDb](https://www.themoviedb.org).
 
-*A native macOS media player and library (SwiftUI + libmpv) with an Apple TV–style interface. The app and this
-documentation are in French.*
+*The app's interface is in French. [Version française de ce README](README.fr.md).*
 
-![Accueil](docs/images/accueil.jpg)
+![Home](docs/images/accueil.jpg)
 
-| Films | Fiche |
+| Films | Title page |
 |---|---|
-| ![Films](docs/images/films.jpg) | ![Fiche d'un film](docs/images/fiche.jpg) |
+| ![Films](docs/images/films.jpg) | ![Film page](docs/images/fiche.jpg) |
 
-| Série | Recherche |
+| Series | Search |
 |---|---|
-| ![Fiche d'une série](docs/images/serie.jpg) | ![Recherche](docs/images/recherche.jpg) |
+| ![Series page](docs/images/serie.jpg) | ![Search](docs/images/recherche.jpg) |
 
-<sub>Captures faites avec une bibliothèque de démonstration : les films libres de la
-[Blender Foundation](https://studio.blender.org/films/) et la série libre *Pioneer One*.</sub>
+<sub>Screenshots taken with a demo library: the open films of the
+[Blender Foundation](https://studio.blender.org/films/) and the free series *Pioneer One*.</sub>
 
-## Fonctionnalités
+## Features
 
-**Bibliothèque**
-- Surveille `~/Documents/Films` et `~/Documents/Séries` (et les dossiers que tu ajoutes) : un fichier déposé
-  apparaît en quelques secondes.
-- Reconnaît les noms de release (`Film.2019.2160p.REMUX.HDR…`, `Série/Saison 2/Série.S02E03…`) et va chercher la
-  fiche TMDb : affiche, fond, logo du titre, résumé, genres, durée, note, lien IMDb (note IMDb via OMDb, en option).
-- Fiche erronée : « Corriger la fiche », et la page suit la nouvelle fiche.
+**Library**
+- Watches `~/Documents/Films` and `~/Documents/Séries` (and any folder you add): a file dropped there shows up
+  within seconds.
+- Parses release names (`Film.2019.2160p.REMUX.HDR…`, `Series/Season 2/Series.S02E03…`) and fetches the TMDb
+  entry: poster, backdrop, title logo, synopsis, genres, runtime, rating, IMDb link (IMDb rating through OMDb,
+  optional).
+- Wrong match: "Fix the entry", and the page follows the new one.
 
 **Interface**
-- Navigation façon Apple TV : une barre d'onglets translucide qui flotte sur les images (Accueil, Pour toi, Films,
-  Séries, Ma liste, En direct, téléchargements en cours). Un assistant guide le premier lancement. Une seule recherche (loupe ou ⌘F) : ta
-  bibliothèque et tout le catalogue TMDb, section par section.
-- Tout réagit tout de suite : un téléchargement lancé apparaît aussitôt, une pause, une suppression ou une fiche
-  corrigée se voient avant même la réponse du moteur ou du réseau (et reviennent en arrière si ça échoue).
-- Grand visuel plein cadre qui défile avec le logo du titre ; rangées « À suivre » (avec progression),
-  « Ajoutés récemment », par genre ; fiches immersives, distribution, informations.
-- Séries épisode par épisode : image, date, durée et résumé de chaque épisode, une fiche par épisode avec
-  précédent / suivant.
-- Accueil façon Netflix et personnalisé : « À suivre », Pour toi, nouveaux épisodes de tes séries, « Parce que tu
-  as regardé… », tes genres, « Avec [acteur] », dispo en streaming, pépites, films courts, rangées par genre et
-  « Parcourir par genre » (page filtrable : films ou séries, tri, époque, note, streaming). L'ordre change à chaque
-  ouverture. Fiche simple : « Lire ▾ » (choix de la source), « + » Ma liste, « ⋯ », et « Titres similaires » pour
-  aller de fiche en fiche.
-- **Pour toi** (⌘4) : un fil de programmes choisis d'après tes goûts (bibliothèque, ce que tu regardes, Ma liste,
-  réactions), calculé sur ton Mac ; un nouveau tirage à chaque ouverture et « Nouvelles suggestions ».
-- **Mes préférences** (langue VF / VOSTFR / VO, qualité, tailles maximales) valent partout : téléchargements, Ma
-  liste, ordre des versions en streaming, audio et sous-titres. Ce que tu choisis pour un film ou une série (source,
-  version, pistes, langue, qualité) est retenu pour lui, épisodes suivants compris. **Historique** (⌘Y), **Ma liste**, recherche par acteur.
+- Apple TV–style navigation: a translucent tab bar floating over the artwork (Home, For you, Films, Series,
+  My list, Live, downloads in progress). A setup assistant guides the first launch. One search (magnifier or ⌘F)
+  covers your library and the whole TMDb catalogue, section by section.
+- Everything reacts at once: a download you start appears immediately, and a pause, a deletion or a fixed entry
+  shows before the engine or the network answers (and rolls back if it fails).
+- Full-bleed hero that scrolls with the title logo; rows for "Continue watching" (with progress), "Recently
+  added" and by genre; immersive title pages, cast, details.
+- Series episode by episode: still, air date, runtime and synopsis of each episode, one page per episode with
+  previous / next.
+- Netflix-style, personalised home: "Continue watching", For you, new episodes of your series, "Because you
+  watched…", your genres, "With [actor]", available on streaming, hidden gems, short films, genre rows and
+  "Browse by genre" (a filterable page: films or series, sort, era, rating, streaming). The order changes each
+  time you open it. Simple title page: "Play ▾" (choice of source), "+" My list, "⋯", and "Similar titles" to
+  move from page to page.
+- **For you** (⌘4): a feed of picks based on your tastes (library, what you watch, My list, reactions), computed
+  on your Mac; a new draw each time you open it, plus "New suggestions".
+- **My preferences** (language: French dub, French subtitles or original; quality; maximum sizes) apply
+  everywhere: downloads, My list, order of streaming versions, audio and subtitles. What you pick for a film or a
+  series (source, version, tracks, language, quality) is remembered for it, next episodes included.
+  **History** (⌘Y), **My list**, search by actor.
 
-**Un titre, plusieurs sources**
-- Un film ou un épisode peut se lire depuis un fichier de la bibliothèque, en streaming ou après téléchargement :
-  « Lire · Fichier ▾ » prend la meilleure source, le menu propose les autres, et la colonne « Source » du lecteur
-  permet d'en changer en pleine lecture, au même endroit.
-- Progression, « vu », Historique et « À suivre » sont ceux du titre, quelle que soit la source : on reprend un
-  épisode en streaming là où on l'avait laissé en fichier, et l'épisode suivant peut venir d'une autre source.
+**One title, several sources**
+- A film or an episode can play from a library file, by streaming or after a download: "Play · File ▾" takes
+  the best source, the menu offers the others, and the player's "Source" column switches source mid-playback,
+  at the same position.
+- Progress, "watched", History and "Continue watching" belong to the title, whatever the source: you resume
+  by streaming an episode you left in a file, and the next episode can come from another source.
 
-**IPTV** (facultatif)
-- Playlists M3U / M3U8 (adresse ou fichier) et comptes **Xtream** (serveur, identifiant, mot de passe), gardés sur
-  ce Mac. Chargement progressif : les chaînes d'abord, l'index des films et séries ensuite, en fond.
-- **En direct** : chaînes rangées par pays et par thème, noms nettoyés (« FR| CANAL+ SPORT ᴴᴰ » → Canal+ Sport),
-  variantes HD / Full HD / 4K regroupées avec choix de la qualité, recherche tolérante, favoris, zapping ↑ ↓,
-  programme en cours et guide en grille ; lecteur qui se répare tout seul quand le flux fige ou coupe.
-- Films et séries du fournisseur : « Regarder en streaming » sur la fiche TMDb du titre, choix de la version (VF,
-  VOSTFR, 4K…).
+**IPTV** (optional)
+- M3U / M3U8 playlists (URL or file) and **Xtream** accounts (server, user name, password), stored on this
+  Mac. Progressive loading: channels first, then the film and series index in the background.
+- **Live**: channels grouped by country and theme, cleaned-up names ("FR| CANAL+ SPORT ᴴᴰ" → Canal+ Sport),
+  HD / Full HD / 4K variants grouped with a quality choice, fuzzy search, favourites, zapping ↑ ↓, current
+  programme and grid guide; a player that recovers by itself when the stream freezes or drops.
+- The provider's films and series: "Watch by streaming" on the title's TMDb page, with a choice of version
+  (French dub, French subtitles, 4K…).
 
-**Lecture**
-- libmpv, décodage matériel VideoToolbox quand il est fiable (`auto-safe`), sinon logiciel : c'est l'image du
-  fichier. Rendu `gpu-next` (Vulkan / MoltenVK), profil `high-quality`, mise à l'échelle `ewa_lanczossharp`.
-- Pistes audio et sous-titres (les `.srt` à côté du fichier sont chargés), passthrough vers un ampli
-  (TrueHD/Atmos, DTS-HD), reprise là où tu t'étais arrêté.
-- **Sous-titres en ligne** (OpenSubtitles.com) : le meilleur dans la langue choisie, en un clic depuis le lecteur,
-  sans rien configurer, calé tout seul (vitesse, décalage) et retenu pour l'épisode suivant ; ou un fichier `.srt`.
-- **Épisode suivant** dès le générique de fin, sans jamais couper une scène après le générique.
-- **Passer l'intro / le récap** : chapitres du fichier, sinon comparaison du son des épisodes d'une même saison,
-  calculée sur ton Mac.
-- **Vignettes** au survol de la barre de temps (HDR et Dolby Vision compris).
-- Vitesse de lecture, « Reprise à … / Depuis le début », touche ? pour tous les raccourcis.
+**Playback**
+- libmpv, VideoToolbox hardware decoding when it is reliable (`auto-safe`), software otherwise: you see the
+  file's own picture. `gpu-next` renderer (Vulkan / MoltenVK), `high-quality` profile, `ewa_lanczossharp`
+  scaling.
+- Audio and subtitle tracks (`.srt` files next to the video are loaded), passthrough to an AV receiver
+  (TrueHD/Atmos, DTS-HD), resume where you stopped.
+- **Online subtitles** (OpenSubtitles.com): the best one in the chosen language, in one click from the player,
+  with no setup, synced automatically (speed, offset) and kept for the next episode; or a `.srt` file.
+- **Next episode** as soon as the end credits start, without ever cutting a post-credits scene.
+- **Skip intro / recap**: from the file's chapters, otherwise by comparing the audio of the episodes of a
+  season, computed on your Mac.
+- **Thumbnails** when hovering the seek bar (HDR and Dolby Vision included).
+- Playback speed, "Resume at … / From the start", press ? for all shortcuts.
 
-**Téléchargements** (facultatif)
-- Moteur intégré (Transmission, sans fenêtre) ou qBittorrent. Un `.torrent` ou un lien magnet glissé sur la
-  fenêtre est rattaché à sa fiche ; la progression s'affiche directement sur l'affiche.
-- Recherche sur **plusieurs sources à la fois** : indexeurs Torznab de ton choix (Jackett, Prowlarr ou un indexeur
-  qui expose l'API) et sites publics ajoutés d'après leur définition Prowlarr / Jackett, lue dans l'app (sans
-  installer Jackett ni Prowlarr). Si une source est en panne, les autres prennent le relais ; un journal dit ce que
-  chacune a répondu. Versions classées sur la fiche (langue et pistes indiquées), téléchargement d'un épisode,
-  d'une saison ou des épisodes manquants, suivi automatique des films et séries.
+**Downloads** (optional)
+- Built-in engine (Transmission, headless) or qBittorrent. A `.torrent` or magnet link dropped on the window is
+  attached to its title page; progress shows right on the poster.
+- Searches **several sources at once**: Torznab indexers of your choice (Jackett, Prowlarr or any indexer that
+  exposes the API) and public sites added from their Prowlarr / Jackett definition, read inside the app (no need
+  to install Jackett or Prowlarr). If a source is down the others take over, and a log shows what each one
+  answered. Versions ranked on the title page (language and tracks shown), download of one episode, a season or
+  the missing episodes, automatic tracking of films and series.
 
-**Mises à jour** intégrées (Sparkle 2) : chaque version est vérifiée par une signature EdDSA avant d'être installée.
+**Built-in updates** (Sparkle 2): every release is checked against an EdDSA signature before it is installed.
 
-> Strapontin ne fournit aucun contenu. Télécharge seulement ce que tu as le droit de télécharger.
+> Strapontin provides no content. Only download what you have the right to download.
 
-## Installer
+## Install
 
-1. Télécharge `Strapontin-x.y.z.dmg` depuis la page [Releases](../../releases/latest).
-2. Ouvre-le et glisse **Strapontin** sur **Applications**.
-3. L'app n'est pas signée par un compte développeur Apple : au premier lancement, clic droit sur Strapontin ›
-   **Ouvrir** › Ouvrir (ou `xattr -dr com.apple.quarantine /Applications/Strapontin.app`).
-4. Accepte l'accès au dossier Documents : c'est là que sont tes vidéos.
+1. Download `Strapontin-x.y.z.dmg` from the [Releases](../../releases/latest) page.
+2. Open it and drag **Strapontin** onto **Applications**.
+3. The app is not signed with an Apple developer account: on first launch, right-click Strapontin ›
+   **Open** › Open (or `xattr -dr com.apple.quarantine /Applications/Strapontin.app`).
+4. Allow access to the Documents folder: that is where your videos are.
 
-Ensuite, Strapontin se met à jour tout seul (menu Strapontin › Rechercher les mises à jour…).
+After that, Strapontin updates itself (Strapontin menu › Check for updates…).
 
-Configuration requise : Mac Apple Silicon, macOS 14 ou plus.
+Requirements: Apple Silicon Mac, macOS 14 or later.
 
-## Configurer
+## Configure
 
-Toutes les clés se saisissent dans les Réglages, ou dans un fichier `.env` si tu compiles ta copie : voir
-**[README.env.md](README.env.md)** pour obtenir une clé TMDb et brancher un indexeur pas à pas.
+All keys are entered in Settings, or in a `.env` file if you build your own copy: see
+**[README.env.md](README.env.md)** (French) for a step-by-step guide to getting a TMDb key and plugging in an
+indexer.
 
-| Réglage | Où | |
+| Setting | Where | |
 |---|---|---|
-| Langue, qualité, tailles maximales | Réglages › Préférences | VF, 1080p, 4 Go par film, 2 Go par épisode par défaut ; chaque titre peut avoir les siens (⋯ de sa fiche) |
-| Dossiers de la bibliothèque | Réglages › Bibliothèque | `~/Documents/Films` et `~/Documents/Séries` par défaut |
-| Clé TMDb | Réglages › Fiches | fournie avec les versions publiées ; la tienne passe avant ([clé gratuite](https://www.themoviedb.org/settings/api)) |
-| Clé OMDb | Réglages › Fiches | facultative, pour la note IMDb |
-| Moteur de téléchargement | Réglages › Téléchargements | intégré, ou qBittorrent |
-| Sources (indexeurs, sites) | Réglages › Indexeur | plusieurs sources dans l'ordre de secours : indexeur Torznab (adresse de l'API, clé, catégories) ou site public (« Ajouter un site public… ») ; ou `INDEXER_URL` / `INDEXER_API_KEY` dans `.env` pour ta propre copie |
-| Mises à jour | Réglages › Bibliothèque, ou menu Strapontin | recherche automatique, ou à la demande |
+| Language, quality, maximum sizes | Settings › Preferences | French dub, 1080p, 4 GB per film, 2 GB per episode by default; each title can have its own (its page's ⋯) |
+| Library folders | Settings › Library | `~/Documents/Films` and `~/Documents/Séries` by default |
+| TMDb key | Settings › Metadata | shipped with published releases; yours takes precedence ([free key](https://www.themoviedb.org/settings/api)) |
+| OMDb key | Settings › Metadata | optional, for the IMDb rating |
+| Download engine | Settings › Downloads | built-in, or qBittorrent |
+| Sources (indexers, sites) | Settings › Indexer | several sources in fallback order: Torznab indexer (API URL, key, categories) or public site ("Add a public site…"); or `INDEXER_URL` / `INDEXER_API_KEY` in `.env` for your own copy |
+| Updates | Settings › Library, or the Strapontin menu | automatic check, or on demand |
 
-Les clés restent sur ton Mac (la clé de l'indexeur dans un fichier lisible par toi seul).
+Keys stay on your Mac (the indexer key in a file only you can read).
 
-## Compiler
+## Build
 
 ```sh
 brew install mpv dylibbundler pkg-config transmission-cli molten-vk
-cp .env.example .env        # puis renseigne-le (voir README.env.md)
+cp .env.example .env        # then fill it in (see README.env.md)
 swift test
 ./scripts/bundle.sh         # build/Strapontin.app, build/Strapontin.dmg, build/Strapontin.zip
 ```
 
-Pour développer : `TMDB_API_KEY=… swift run Strapontin`.
+For development: `TMDB_API_KEY=… swift run Strapontin`.
 
-`.env` n'est jamais versionné. `scripts/bundle.sh` le lit sans l'exécuter et place la clé TMDb dans
-l'Info.plist de l'app ; sans clé, chacun saisit la sienne dans les réglages. Une copie compilée sans adresse
-d'appcast n'active pas les mises à jour intégrées.
+`.env` is never committed. `scripts/bundle.sh` reads it without executing it and puts the TMDb key in the
+app's Info.plist; without a key, each user enters their own in Settings. A copy built without an appcast URL
+does not enable built-in updates.
 
-## Organisation du code
+## Code layout
 
 ```
 Sources/
-  StrapontinCore/        logique pure, testée : noms de release, TMDb, Torznab, Transmission / qBittorrent,
-                      épisodes, choix des versions, intro et générique (empreinte audio), épisode suivant
-  Strapontin/            l'app SwiftUI
-    Views/            accueil, films, séries, fiches, réglages
-    Player/           lecteur libmpv, commandes, vignettes, détection d'intro
-    Tracker/          moteur de téléchargement, indexeur, Découvrir
-  Cmpv/               module système pour libmpv (Homebrew)
+  StrapontinCore/     pure, tested logic: release names, TMDb, Torznab, Transmission / qBittorrent,
+                      episodes, version ranking, intro and credits (audio fingerprint), next episode
+  Strapontin/         the SwiftUI app
+    Views/            home, films, series, title pages, settings
+    Player/           libmpv player, controls, thumbnails, intro detection
+    Tracker/          download engine, indexer, Discover
+  Cmpv/               system module for libmpv (Homebrew)
 Tests/StrapontinCoreTests
-scripts/              bundle.sh (app, dmg, zip), appcast.sh (mises à jour)
-.github/workflows/    build.yml (tests et build), release.yml (release sur tag)
-docs/                 architecture, publication d'une version, captures
+scripts/              bundle.sh (app, dmg, zip), appcast.sh (updates)
+.github/workflows/    build.yml (tests and build), release.yml (release on tag)
+docs/                 architecture, release process, screenshots
 ```
 
-Plus de détails dans [docs/architecture.md](docs/architecture.md).
+More in [docs/architecture.md](docs/architecture.md) (French).
 
-## Raccourcis pendant la lecture
+## Playback shortcuts
 
-| Touche | Action |
+| Key | Action |
 |---|---|
-| Espace, clic | pause / lecture |
-| ← → | −5 s / +5 s (avec ⇧ : 1 min) |
+| Space, click | pause / play |
+| ← → | −5 s / +5 s (with ⇧: 1 min) |
 | ↑ ↓ | volume |
-| F, double-clic | plein écran |
-| A / S | piste audio / sous-titres suivants |
-| Entrée | passer l'intro ou le récap |
-| N | épisode suivant |
-| I | infos techniques |
-| Échap | quitter le plein écran, puis fermer |
+| F, double-click | full screen |
+| A / S | next audio / subtitle track |
+| Return | skip intro or recap |
+| N | next episode |
+| I | technical info |
+| Esc | leave full screen, then close |
 
-## Contribuer
+## Contributing
 
-Voir [CONTRIBUTING.md](CONTRIBUTING.md) ; l'historique des versions est dans [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md); the version history is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Licence
 
-[GPL-3.0](LICENSE). Strapontin embarque libmpv et FFmpeg ainsi que Transmission, distribués sous GPL : l'app qui les
-contient doit l'être sous une licence compatible.
+[GPL-3.0](LICENSE). Strapontin bundles libmpv and FFmpeg as well as Transmission, distributed under the GPL: the
+app that contains them must use a compatible licence.
 
-## Crédits
+## Credits
 
-- [mpv / libmpv](https://mpv.io) et [FFmpeg](https://ffmpeg.org) : lecture et décodage.
-- [libplacebo](https://code.videolan.org/videolan/libplacebo) et [MoltenVK](https://github.com/KhronosGroup/MoltenVK) : rendu.
-- [Transmission](https://transmissionbt.com) : moteur de téléchargement intégré.
-- [Sparkle](https://sparkle-project.org) : mises à jour (licence MIT).
-- [TMDb](https://www.themoviedb.org) : fiches, affiches et images.
+- [mpv / libmpv](https://mpv.io) and [FFmpeg](https://ffmpeg.org): playback and decoding.
+- [libplacebo](https://code.videolan.org/videolan/libplacebo) and [MoltenVK](https://github.com/KhronosGroup/MoltenVK): rendering.
+- [Transmission](https://transmissionbt.com): built-in download engine.
+- [Sparkle](https://sparkle-project.org): updates (MIT licence).
+- [TMDb](https://www.themoviedb.org): metadata, posters and images.
   *This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.*
