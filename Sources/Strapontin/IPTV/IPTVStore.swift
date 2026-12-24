@@ -263,7 +263,7 @@ final class IPTVStore: ObservableObject {
         let guides = playlists.compactMap { p in p.guide.isEmpty ? live[p.id]?.guideURL : p.guide }
         // 3. en fond : l'index des films et séries, puis le guide
         Task { await loadVOD(force: force, fresh: m3uVOD) }
-        if let g = guides.first { await loadGuide(g, playlist: playlists.first) }
+        await loadGuide(guides.first, playlist: playlists.first)
     }
 
     /// Les chaînes à l'écran : regroupées (variantes), pays, rangées, index de recherche, tout hors du fil principal.
@@ -461,35 +461,61 @@ final class IPTVStore: ObservableObject {
         return d
     }
 
-    private func loadGuide(_ source: String, playlist: IPTVPlaylist?) async {
-        // un guide par adresse : après un changement de fournisseur, l'ancien guide (autres chaînes) ne sert plus
-        let tag = String(UInt64(bitPattern: Int64(source.utf8.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1) })), radix: 36)
+    /// Guide public des chaînes françaises (XML TV Fr, https://github.com/racacax/XML-TV-Fr, données libres), pris
+    /// quand le fournisseur n'en donne pas ou qu'il couvre mal la liste ; rapproché par nom de chaîne.
+    static let publicGuideURL = "https://xmltvfr.fr/xmltv/xmltv_tnt.xml.gz"
+
+    /// Les programmes d'En direct, quel que soit le fournisseur : le guide annoncé (playlist ou réglage), sinon celui du
+    /// compte Xtream ; complété par le guide public français. Chaque guide gardé en cache 6 h ; une panne est dite.
+    private func loadGuide(_ source: String?, playlist: IPTVPlaylist?) async {
         try? FileManager.default.removeItem(at: cacheDir.appendingPathComponent("guide.xml"))
+        var problems: [String] = []
+        var g = ProgramGuide()
+        if let source {
+            switch await fetchGuide(source, playlist: playlist) {
+            case .success(let x): g = x
+            case .failure(let why): problems.append(why.text)
+            }
+        }
+        let list = channels.map { (id: $0.tvgId, name: $0.name) }
+        if g.isEmpty || g.coverage(list) < 0.6 {
+            if case .success(let pub) = await fetchGuide(Self.publicGuideURL, playlist: nil) { g = g.merged(with: pub) }
+        }
+        guide = g
+        let cov = g.coverage(list)
+        if g.isEmpty {
+            guideProblem = "Programmes indisponibles : " + (problems.first ?? "aucun guide n'a pu être chargé.")
+        } else if cov == 0, !list.isEmpty {
+            guideProblem = "Programmes indisponibles : le guide ne correspond à aucune chaîne de la liste."
+        } else {
+            guideProblem = nil
+        }
+        Perf.log(String(format: "iptv : guide, %.0f %% des chaînes couvertes", cov * 100), since: .now)
+    }
+
+    /// Un guide (adresse ou fichier), du cache s'il a moins de 6 h ; sinon téléchargé, et le cache plus ancien en secours.
+    private func fetchGuide(_ source: String, playlist: IPTVPlaylist?) async -> Result<ProgramGuide, GuideFailure> {
+        let tag = String(UInt64(bitPattern: Int64(source.utf8.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1) })), radix: 36)
         let cacheFile = cacheDir.appendingPathComponent("guide-\(tag).xml")
         var data = try? Data(contentsOf: cacheFile)
         let age = (try? FileManager.default.attributesOfItem(atPath: cacheFile.path)[.modificationDate] as? Date).map { Date().timeIntervalSince($0) } ?? .infinity
+        var failure: String?
         if data == nil || age > 6 * 3600 {
             do {
-                let d = try await (source.hasPrefix("http") ? Self.data(URL(string: source), playlist, timeout: 90)
+                let d = try await (source.hasPrefix("http") ? Self.data(URL(string: source), playlist, timeout: 30)
                                    : Data(contentsOf: URL(fileURLWithPath: (source as NSString).expandingTildeInPath)))
                 data = Self.gunzip(d) ?? d
                 try? data?.write(to: cacheFile, options: .atomic)
             } catch {
-                guideProblem = "Programmes indisponibles : le guide n'a pas pu être chargé (\(Self.explain(error)))."
-                    + (data != nil ? " Celui chargé avant reste affiché." : "")
+                failure = "le guide n'a pas pu être chargé (\(Self.explain(error)))."
             }
         }
-        guard let data else { return }
+        guard let data else { return .failure(GuideFailure(failure ?? "guide introuvable.")) }
         let g = await Task.detached(priority: .utility) { ProgramGuide.parse(data) }.value
-        guide = g
-        if g.isEmpty {
-            guideProblem = "Programmes indisponibles : le guide reçu est vide ou illisible."
-        } else if guideProblem == nil || data.count > 0 {
-            let ids = Set(channels.compactMap(\.tvgId))
-            guideProblem = ids.isEmpty || g.covers(ids) ? nil
-                : "Programmes indisponibles : le guide reçu ne correspond à aucune chaîne de la liste."
-        }
+        return g.isEmpty ? .failure(GuideFailure("le guide reçu est vide ou illisible.")) : .success(g)
     }
+
+    struct GuideFailure: Error { var text: String; init(_ t: String) { text = t } }
 
     /// Guides souvent fournis en .xml.gz.
     static func gunzip(_ d: Data) -> Data? {
@@ -725,7 +751,7 @@ final class IPTVStore: ObservableObject {
     }
 
     func nowNext(_ e: IPTVEntry) -> (now: ProgramGuide.Program?, next: ProgramGuide.Program?) {
-        let g = guide.nowNext(e.tvgId)
+        let g = guide.nowNext(id: e.tvgId, name: e.name)
         if g.now != nil || g.next != nil { return g }
         guard let list = shortEPG[e.id] else { return (nil, nil) }
         let now = Date()

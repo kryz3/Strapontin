@@ -289,8 +289,43 @@ public struct ProgramGuide: Sendable {
         }
     }
     public private(set) var programs: [String: [Program]] = [:]
+    /// Nom de chaîne normalisé (« tf1 ») → identifiant du guide : quand les tvg-id de la playlist ne correspondent pas.
+    public private(set) var names: [String: String] = [:]
 
-    public init(programs: [String: [Program]] = [:]) { self.programs = programs }
+    public init(programs: [String: [Program]] = [:], names: [String: String] = [:]) { self.programs = programs; self.names = names }
+
+    /// Ce guide, complété par un autre pour les chaînes qu'il n'a pas (le premier garde la priorité).
+    public func merged(with other: ProgramGuide) -> ProgramGuide {
+        var p = programs, n = names
+        for (k, v) in other.programs where p[k] == nil { p[k] = v }
+        for (k, v) in other.names where n[k] == nil { n[k] = v }
+        return ProgramGuide(programs: p, names: n)
+    }
+
+    /// « FR| TF1 HD », « TF1 FHD ᴴᴰ », « [FR] TF1 (1080p) » → « tf1 » ; « Canal+ » → « canalplus ».
+    public static func normalizedName(_ raw: String) -> String {
+        var s = raw.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: Locale(identifier: "fr_FR"))
+        s = s.replacingOccurrences(of: #"\[[^\]]*\]|\([^)]*\)"#, with: " ", options: .regularExpression)
+        // préfixes de pays des fournisseurs : « FR| », « FR: », « |FR| », « FR - »
+        s = s.replacingOccurrences(of: #"^\W*[a-z]{2,3}\s*[|:\-]+\s*"#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "ᴴᴰ", with: " ").replacingOccurrences(of: "+", with: " plus ")
+        let noise: Set<String> = ["hd", "fhd", "uhd", "sd", "4k", "8k", "hevc", "h265", "h264", "1080p", "720p", "1080", "720", "fr", "backup", "vip", "raw", "low", "multi", "tv"]
+        let words = s.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { !noise.contains($0) }
+        let out = words.joined()
+        // « France 2 » garde son « france » (sinon « 2 ») ; « TV5 Monde » garde « tv5 »
+        if out.count <= 1 || out.allSatisfy(\.isNumber) {
+            return raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).filter { $0.isLetter || $0.isNumber }
+        }
+        return out
+    }
+
+    /// Programmes d'une chaîne : par son tvg-id, sinon par son nom.
+    public func nowNext(id: String?, name: String, at date: Date = Date()) -> (now: Program?, next: Program?) {
+        let byId = nowNext(id, at: date)
+        if byId.now != nil || byId.next != nil { return byId }
+        guard let ch = names[Self.normalizedName(name)] else { return (nil, nil) }
+        return nowNext(ch, at: date)
+    }
 
     public static func parse(_ data: Data, keepFrom from: Date = Date().addingTimeInterval(-6 * 3600),
                              until: Date = Date().addingTimeInterval(36 * 3600)) -> ProgramGuide {
@@ -300,12 +335,23 @@ public struct ProgramGuide: Sendable {
         p.parse()
         var out = d.programs
         for k in out.keys { out[k]?.sort { $0.start < $1.start } }
-        return ProgramGuide(programs: out)
+        var names: [String: String] = [:]
+        for (id, list) in d.names where out[id] != nil {
+            for n in list { let k = normalizedName(n); if !k.isEmpty, names[k] == nil { names[k] = id } }
+        }
+        return ProgramGuide(programs: out, names: names)
     }
 
     public var isEmpty: Bool { programs.isEmpty }
     /// Au moins une de ces chaînes (tvg-id) a des programmes.
     public func covers(_ ids: Set<String>) -> Bool { ids.contains { programs[$0.lowercased()] != nil } }
+    /// Part des chaînes (tvg-id ou nom) qui ont des programmes.
+    public func coverage(_ channels: [(id: String?, name: String)]) -> Double {
+        guard !channels.isEmpty else { return 0 }
+        let now = Date()
+        let hit = channels.filter { let r = nowNext(id: $0.id, name: $0.name, at: now); return r.now != nil || r.next != nil }.count
+        return Double(hit) / Double(channels.count)
+    }
 
     /// (maintenant, ensuite) pour une chaîne (tvg-id, insensible à la casse).
     public func nowNext(_ channel: String?, at date: Date = Date()) -> (now: Program?, next: Program?) {
@@ -331,6 +377,8 @@ public struct ProgramGuide: Sendable {
 private final class XMLTVDelegate: NSObject, XMLParserDelegate {
     let from: Date, until: Date
     var programs: [String: [ProgramGuide.Program]] = [:]
+    var names: [String: [String]] = [:]
+    private var channel: String?, displayName = ""
     private var current: (channel: String, start: Date, stop: Date)?
     private var title = "", desc = "", field = ""
 
@@ -342,15 +390,23 @@ private final class XMLTVDelegate: NSObject, XMLParserDelegate {
            let e = a["stop"].flatMap(ProgramGuide.date), e > from, s < until {
             current = (ch.lowercased(), s, e); title = ""; desc = ""
         }
+        if name == "channel", let id = a["id"] { channel = id.lowercased() }
+        if name == "display-name" { displayName = "" }
         field = name
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if channel != nil, field == "display-name" { displayName += string; return }
         guard current != nil else { return }
         if field == "title" { title += string } else if field == "desc" { desc += string }
     }
 
     func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+        if name == "display-name", let c = channel {
+            let n = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !n.isEmpty { names[c, default: []].append(n) }
+        }
+        if name == "channel" { channel = nil }
         if name == "programme", let c = current {
             let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
             programs[c.channel, default: []].append(.init(start: c.start, stop: c.stop, title: t.isEmpty ? "Programme" : t,
