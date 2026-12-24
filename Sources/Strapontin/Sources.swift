@@ -191,7 +191,8 @@ struct CatalogLoadingPill: View {
         if store.configured, store.vodLookup.count == 0 {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.mini).tint(.white)
-                Text("Catalogue en chargement…").font(.system(size: 13, weight: .medium))
+                Text("Catalogue en chargement…" + (store.vodProgress.map { " \(Int($0 * 100)) %" } ?? ""))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
             }
             .foregroundStyle(.white.opacity(0.75))
             .padding(.horizontal, 14).padding(.vertical, 8)

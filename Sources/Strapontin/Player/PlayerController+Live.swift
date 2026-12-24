@@ -98,6 +98,7 @@ extension PlayerController {
                   self.watchdog.isRecovering || self.model.live?.failed == true else { return }
             self.liveDiagnosing = true   // plus de vérification tant qu'on n'a pas réessayé
             self.liveFailureReason = why
+            if EssaiHarness.enabled { print("ESSAI direct arrêt :", why); fflush(stdout) }
             self.logIncident("arrêt : refus du serveur")
             self.model.live?.failed = true
             self.updateLiveDisplay()
@@ -107,6 +108,9 @@ extension PlayerController {
     private func recover(_ a: LiveWatchdog.Action) {
         if EssaiHarness.enabled { print("ESSAI direct action \(a)"); fflush(stdout) }
         logIncident("\(a)")
+        // rien reçu depuis l'ouverture : la reconnexion coupe la tentative en cours avant que mpv signale une erreur
+        // (serveur muet : 8 s sans réponse), donc on demande nous-mêmes au serveur ce qui se passe
+        if !loaded { diagnoseLiveFailure() }
         switch a {
         case .seekToLive:
             player.command(["seek", "100", "absolute-percent"])

@@ -30,6 +30,8 @@ final class IPTVStore: ObservableObject {
     @Published private(set) var playlists: [IPTVPlaylist] = []
     @Published private(set) var channels: [IPTVEntry] = []
     @Published private(set) var guide = ProgramGuide()
+    /// Le guide n'a pas pu être chargé : dit dans En direct (sinon les programmes disparaissent sans explication).
+    @Published private(set) var guideProblem: String?
     @Published private(set) var loading = false
     @Published var error: String?
     @Published private(set) var favorites: [String] = []
@@ -41,6 +43,8 @@ final class IPTVStore: ObservableObject {
     /// Films et séries : index léger (titre normalisé, année, id TMDb) pour la recherche depuis une fiche.
     @Published private(set) var vodLookup = VODLookup()
     @Published private(set) var vodLoading = false
+    /// Avancement du chargement des films et séries (0…1), affiché sur « Catalogue en chargement… ».
+    @Published private(set) var vodProgress: Double?
     /// Épisodes déjà demandés (séries Xtream), par référence.
     @Published private(set) var episodes: [String: [VODEpisode]] = [:]
     /// Versions dont la liste d'épisodes n'a pas pu être lue (date de l'échec), pour la redemander.
@@ -314,7 +318,12 @@ final class IPTVStore: ObservableObject {
         Perf.log("iptv : index films/séries du cache (\(vodLookup.count))", since: t0)
         for p in stalePlaylists {
             guard let account = XtreamAccount.from(playlistURL: p.source) else { continue }   // sans API : déjà lu avec les chaînes
-            guard let v = try? await Self.fetchVOD(account, p) else { continue }
+            vodProgress = 0
+            let v: [VODRef]
+            do {
+                v = try await Self.fetchVOD(account, p) { f in Task { @MainActor in IPTVStore.shared.vodProgress = f } }
+            } catch { vodProgress = nil; continue }
+            vodProgress = nil
             refs[p.id] = v
             Self.write(VODCache(date: Date(), refs: v), to: cacheFile(p, "vod"))
         }
@@ -337,7 +346,7 @@ final class IPTVStore: ObservableObject {
             let entries = await Task.detached(priority: .userInitiated) {
                 XtreamParser.liveChannels(s, account: account, categories: XtreamParser.categories(c), playlist: p.id)
             }.value
-            if !entries.isEmpty { return LiveResult(entries: entries, guideURL: nil, vod: nil) }
+            if !entries.isEmpty { return LiveResult(entries: entries, guideURL: account.guideURL, vod: nil) }
         }
         let text = try await load(p.source, p)
         return await Task.detached(priority: .userInitiated) {
@@ -354,21 +363,48 @@ final class IPTVStore: ObservableObject {
 
     /// Films et séries d'un compte Xtream, catégorie par catégorie : chaque réponse est petite, lue puis libérée tout
     /// de suite (la liste complète d'un coup faisait monter l'app à 1,4 Go). Sans catégories : la liste entière.
-    private static func fetchVOD(_ account: XtreamAccount, _ p: IPTVPlaylist) async throws -> [VODRef] {
+    /// Secours, si la liste entière n'est pas donnée : catégorie par catégorie, 3 à la fois au plus (pas plus, pour ne pas
+    /// passer pour une attaque aux yeux du serveur).
+    /// Une catégorie en échec est redemandée une fois à la fin, plutôt que perdue sans rien dire.
+    private static func fetchVOD(_ account: XtreamAccount, _ p: IPTVPlaylist,
+                                 progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> [VODRef] {
         var out: [VODRef] = []
+        var jobs: [(IPTVKind, String, String?)] = []   // (genre, action, catégorie)
+        var whole = 0
         for (kind, catAction, listAction) in [(IPTVKind.movie, "get_vod_categories", "get_vod_streams"),
                                               (.series, "get_series_categories", "get_series")] {
-            let cats = Array(XtreamParser.categories(try await data(account.api(catAction), p)).keys)
-            if cats.isEmpty {
-                let d = try await data(account.api(listAction), p)
-                out += await Task.detached(priority: .utility) { autoreleasepool { XtreamParser.vodRefs(d, kind: kind) } }.value
+            // d'abord la liste entière, en une requête (8 s pour 62 000 films chez le fournisseur de pj, contre 2 min
+            // catégorie par catégorie — et 200 requêtes d'affilée peuvent faire bloquer l'adresse par le serveur),
+            // lue légèrement (champs utiles seulement)
+            if let d = try? await data(account.api(listAction), p, timeout: 120),
+               let refs = await Task.detached(priority: .utility, operation: { autoreleasepool { XtreamParser.vodRefsLean(d, kind: kind) } }).value {
+                out += refs
+                whole += 1
+                progress(Double(whole) / 2)
                 continue
             }
-            for c in cats {
-                guard let d = try? await data(account.api(listAction, ["category_id": c]), p) else { continue }
-                out += await Task.detached(priority: .utility) { autoreleasepool { XtreamParser.vodRefs(d, kind: kind) } }.value
+            let cats = Array(XtreamParser.categories(try await data(account.api(catAction), p)).keys)
+            if cats.isEmpty { jobs.append((kind, listAction, nil)) } else { jobs += cats.map { (kind, listAction, $0) } }
+        }
+        func fetch(_ j: (IPTVKind, String, String?)) async -> [VODRef]? {
+            guard let d = try? await data(account.api(j.1, j.2.map { ["category_id": $0] } ?? [:]), p) else { return nil }
+            let kind = j.0
+            return await Task.detached(priority: .utility) { autoreleasepool { XtreamParser.vodRefs(d, kind: kind) } }.value
+        }
+        var failed: [(IPTVKind, String, String?)] = []
+        var done = 0
+        await withTaskGroup(of: (Int, [VODRef]?).self) { group in
+            var next = 0
+            func add() { let i = next; next += 1; let j = jobs[i]; group.addTask { (i, await fetch(j)) } }
+            while next < min(3, jobs.count) { add() }
+            while let (i, r) = await group.next() {
+                if let r { out += r } else { failed.append(jobs[i]) }
+                done += 1
+                progress(Double(done) / Double(max(1, jobs.count)))
+                if next < jobs.count { add() }
             }
         }
+        for j in failed { if let r = await fetch(j) { out += r } }
         // un même titre peut être rangé dans plusieurs catégories
         var seen = Set<String>()
         return out.filter { seen.insert($0.id).inserted }
@@ -412,10 +448,10 @@ final class IPTVStore: ObservableObject {
         return error.localizedDescription
     }
 
-    static func data(_ url: URL?, _ p: IPTVPlaylist?) async throws -> Data {
+    static func data(_ url: URL?, _ p: IPTVPlaylist?, timeout: TimeInterval = 25) async throws -> Data {
         guard let url else { throw URLError(.badURL) }
         // délai d'inactivité : un serveur bloqué ne laisse pas un chargement sans fin
-        var req = URLRequest(url: url, timeoutInterval: 25)
+        var req = URLRequest(url: url, timeoutInterval: timeout)
         req.setValue((p?.userAgent).flatMap { $0.isEmpty ? nil : $0 } ?? LiveOptions.defaultUserAgent, forHTTPHeaderField: "User-Agent")
         if let r = p?.referer, !r.isEmpty { req.setValue(r, forHTTPHeaderField: "Referer") }
         let (d, resp) = try await URLSession.shared.data(for: req)
@@ -426,18 +462,33 @@ final class IPTVStore: ObservableObject {
     }
 
     private func loadGuide(_ source: String, playlist: IPTVPlaylist?) async {
-        let cacheFile = cacheDir.appendingPathComponent("guide.xml")
+        // un guide par adresse : après un changement de fournisseur, l'ancien guide (autres chaînes) ne sert plus
+        let tag = String(UInt64(bitPattern: Int64(source.utf8.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1) })), radix: 36)
+        try? FileManager.default.removeItem(at: cacheDir.appendingPathComponent("guide.xml"))
+        let cacheFile = cacheDir.appendingPathComponent("guide-\(tag).xml")
         var data = try? Data(contentsOf: cacheFile)
         let age = (try? FileManager.default.attributesOfItem(atPath: cacheFile.path)[.modificationDate] as? Date).map { Date().timeIntervalSince($0) } ?? .infinity
         if data == nil || age > 6 * 3600 {
-            if let d = try? await (source.hasPrefix("http") ? Self.data(URL(string: source), playlist)
-                                   : Data(contentsOf: URL(fileURLWithPath: (source as NSString).expandingTildeInPath))) {
+            do {
+                let d = try await (source.hasPrefix("http") ? Self.data(URL(string: source), playlist, timeout: 90)
+                                   : Data(contentsOf: URL(fileURLWithPath: (source as NSString).expandingTildeInPath)))
                 data = Self.gunzip(d) ?? d
                 try? data?.write(to: cacheFile, options: .atomic)
+            } catch {
+                guideProblem = "Programmes indisponibles : le guide n'a pas pu être chargé (\(Self.explain(error)))."
+                    + (data != nil ? " Celui chargé avant reste affiché." : "")
             }
         }
         guard let data else { return }
-        guide = await Task.detached(priority: .utility) { ProgramGuide.parse(data) }.value
+        let g = await Task.detached(priority: .utility) { ProgramGuide.parse(data) }.value
+        guide = g
+        if g.isEmpty {
+            guideProblem = "Programmes indisponibles : le guide reçu est vide ou illisible."
+        } else if guideProblem == nil || data.count > 0 {
+            let ids = Set(channels.compactMap(\.tvgId))
+            guideProblem = ids.isEmpty || g.covers(ids) ? nil
+                : "Programmes indisponibles : le guide reçu ne correspond à aucune chaîne de la liste."
+        }
     }
 
     /// Guides souvent fournis en .xml.gz.
@@ -513,7 +564,10 @@ final class IPTVStore: ObservableObject {
             let (bytes, resp) = try await URLSession.shared.bytes(for: req)
             bytes.task.cancel()
             code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        } catch { return nil }
+        } catch {
+            // 24/12 : serveur muet (adresse bloquée par le fournisseur) → le lecteur réessayait en boucle sans rien dire
+            return unreachableReason(error)
+        }
         guard (400..<500).contains(code) || code >= 800 else { return nil }
         let account = XtreamAccount.from(streamURL: streamURL)
             ?? shared.playlists.lazy.compactMap { XtreamAccount.from(playlistURL: $0.source) }.first
@@ -521,6 +575,21 @@ final class IPTVStore: ObservableObject {
         return code == 401 || code == 403
             ? "Le serveur IPTV refuse ce flux (HTTP \(code)) : identifiants refusés, abonnement expiré, ou trop de connexions."
             : nil
+    }
+
+    /// Le serveur ne répond pas du tout (pas seulement un flux lent) : dit en clair, sinon nil.
+    nonisolated static func unreachableReason(_ error: Error) -> String? {
+        switch (error as? URLError)?.code {
+        case .notConnectedToInternet?:
+            return "Pas de connexion à Internet."
+        case .timedOut?, .cannotConnectToHost?:
+            return "Le serveur IPTV ne répond pas (connexion impossible). Il est peut-être en panne, ou il bloque temporairement "
+                + "cette connexion après trop de demandes. Réessayez dans quelques minutes."
+        case .cannotFindHost?, .dnsLookupFailed?:
+            return "Le serveur IPTV est introuvable (son adresse ne répond plus). Vérifiez l'adresse dans les réglages IPTV."
+        default:
+            return nil
+        }
     }
 
     /// « Tester la connexion » : ce qui se passe quand on contacte le serveur, sans afficher l'adresse ni les identifiants.

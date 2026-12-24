@@ -90,6 +90,9 @@ struct LiveTVView: View {
                             }
                             .padding(.horizontal, Theme.margin)
                         }
+                        if let g = store.guideProblem {
+                            ProblemNote(g).font(.system(size: 13)).padding(.horizontal, Theme.margin)
+                        }
                         LazyVStack(alignment: .leading, spacing: 36) {
                             ForEach(groups, id: \.0) { g, list in
                                 Shelf(title: g) {
@@ -545,7 +548,7 @@ struct IPTVSettings: View {
                     }
                 }
                 if store.configured {
-                    Text("\(store.channels.count) chaînes · \(store.vodLookup.refs.lazy.filter { $0.kind == .movie }.count) films · \(store.vodLookup.refs.lazy.filter { $0.kind == .series && ($0.episode ?? 1) == 1 }.count) séries" + (store.vodLoading ? " · index en cours…" : ""))
+                    Text("\(store.channels.count) chaînes · \(store.vodLookup.refs.lazy.filter { $0.kind == .movie }.count) films · \(store.vodLookup.refs.lazy.filter { $0.kind == .series && ($0.episode ?? 1) == 1 }.count) séries" + (store.vodLoading ? " · index en cours…" + (store.vodProgress.map { " \(Int($0 * 100)) %" } ?? "") : ""))
                         .foregroundStyle(.secondary)
                 }
                 if let e = store.error { Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }

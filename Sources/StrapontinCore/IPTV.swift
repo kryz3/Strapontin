@@ -303,6 +303,10 @@ public struct ProgramGuide: Sendable {
         return ProgramGuide(programs: out)
     }
 
+    public var isEmpty: Bool { programs.isEmpty }
+    /// Au moins une de ces chaînes (tvg-id) a des programmes.
+    public func covers(_ ids: Set<String>) -> Bool { ids.contains { programs[$0.lowercased()] != nil } }
+
     /// (maintenant, ensuite) pour une chaîne (tvg-id, insensible à la casse).
     public func nowNext(_ channel: String?, at date: Date = Date()) -> (now: Program?, next: Program?) {
         guard let channel, let list = programs[channel.lowercased()] else { return (nil, nil) }

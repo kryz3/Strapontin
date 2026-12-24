@@ -23,6 +23,13 @@ public struct XtreamAccount: Hashable, Sendable {
         return c?.url
     }
 
+    /// Le guide des programmes du compte (XMLTV), quand la playlist n'en annonce pas d'autre.
+    public var guideURL: String? {
+        var c = URLComponents(string: base + "/xmltv.php")
+        c?.queryItems = [URLQueryItem(name: "username", value: username), URLQueryItem(name: "password", value: password)]
+        return c?.url?.absoluteString
+    }
+
     public func liveURL(_ id: Int, ext: String = "ts") -> String { "\(base)/live/\(username)/\(password)/\(id).\(ext)" }
     public func movieURL(_ id: Int, ext: String) -> String { "\(base)/movie/\(username)/\(password)/\(id).\(ext)" }
     public func episodeURL(_ id: String, ext: String) -> String { "\(base)/series/\(username)/\(password)/\(id).\(ext)" }
@@ -183,6 +190,38 @@ public enum XtreamParser {
     }
 
     /// get_vod_streams / get_series : l'index léger des films et séries (pas d'adresse, rebâtie à la lecture).
+    /// Une entrée de get_vod_streams / get_series, champs utiles seulement (les serveurs mettent nombres ou textes).
+    struct LeanVOD: Decodable {
+        struct Flex: Decodable {
+            var int: Int?; var text: String?
+            init(from d: Decoder) throws {
+                let c = try d.singleValueContainer()
+                if let i = try? c.decode(Int.self) { int = i; text = String(i) }
+                else if let s = try? c.decode(String.self) { text = s; int = Int(s.trimmingCharacters(in: .whitespaces)) }
+                else if let x = try? c.decode(Double.self) { int = Int(x); text = String(x) }
+            }
+        }
+        var stream_id: Flex?; var series_id: Flex?; var name: Flex?; var container_extension: Flex?
+        var year: Flex?; var releaseDate: Flex?; var cover: Flex?; var stream_icon: Flex?; var tmdb: Flex?; var tmdb_id: Flex?
+    }
+    /// Lecture légère d'une liste entière (dizaines de milliers de titres) : décodage direct des seuls champs utiles,
+    /// sans l'arbre complet de JSONSerialization (qui faisait monter l'app à plus d'un Go). Nil si ce n'est pas une liste.
+    public static func vodRefsLean(_ data: Data, kind: IPTVKind) -> [VODRef]? {
+        struct Item: Decodable {
+            var v: LeanVOD?
+            init(from d: Decoder) throws { v = try? LeanVOD(from: d) }
+        }
+        guard let list = try? JSONDecoder().decode([Item].self, from: data) else { return nil }
+        return list.compactMap { it in
+            guard let m = it.v, let id = (kind == .series ? m.series_id : m.stream_id)?.int, let name = m.name?.text else { return nil }
+            let ext = m.container_extension?.text.flatMap { $0.isEmpty ? nil : $0 }
+            let year = m.year?.int ?? m.releaseDate?.text.flatMap { Int($0.prefix(4)) }
+            let poster = (kind == .series ? m.cover : m.stream_icon)?.text.flatMap { $0.isEmpty ? nil : $0 }
+            return VODRef(id: "x\(kind == .series ? "s" : "m")\(id)", kind: kind, name: name, tmdb: m.tmdb?.int ?? m.tmdb_id?.int,
+                          stream: id, ext: ext, poster: poster, year: year.flatMap { (1900...2099).contains($0) ? $0 : nil })
+        }
+    }
+
     public static func vodRefs(_ data: Data, kind: IPTVKind) -> [VODRef] {
         let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []
         return list.compactMap { m in
