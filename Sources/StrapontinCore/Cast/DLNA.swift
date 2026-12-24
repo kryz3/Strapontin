@@ -204,7 +204,7 @@ public struct UPnPFault: Error, Equatable, Sendable {
         case 701: return "la télé n'était pas prête (elle changeait de vidéo)"
         case 702: return "aucune vidéo chargée"
         case 704: return "format de lecture non pris en charge"
-        case 705: return "format non pris en charge"
+        case 705: return "la télé est occupée à charger (transport verrouillé)"
         case 710: return "avance impossible dans ce fichier"
         case 711: return "position demandée invalide"
         case 712: return "mode de lecture non pris en charge"
@@ -222,8 +222,8 @@ public struct UPnPFault: Error, Equatable, Sendable {
     public enum Kind { case notNow, videoRefused, unreachableURL, seekRefused, other }
     public var kind: Kind {
         switch code {
-        case 701, 715, 718, 501: return .notNow
-        case 704, 705, 714: return .videoRefused
+        case 701, 705, 715, 718, 501: return .notNow   // 705 « Transport is locked » : la QLED pendant son chargement
+        case 704, 714: return .videoRefused
         case 716: return .unreachableURL
         case 710, 711: return .seekRefused
         default: return .other

@@ -408,7 +408,8 @@ public final class CastSession: ObservableObject {
         case .transitioning:
             phase = .buffering
             // en transition depuis trop longtemps sans avoir lu : un nouvel ordre « lecture » la débloque souvent
-            if !sawPlaying, elapsed > 10, Date().timeIntervalSince(lastReplay) > 8 {
+            // (la QLED Q80C met ~30 s à charger un gros MKV et refuse tout ordre pendant ce temps : on la laisse faire)
+            if !sawPlaying, elapsed > 40, Date().timeIntervalSince(lastReplay) > 10 {
                 lastReplay = Date()
                 note("toujours en chargement après \(Int(elapsed)) s : nouvel ordre « lecture »")
                 try? await renderer.play()
