@@ -131,9 +131,12 @@ JSON
 strip -S -x "$APP/Contents/MacOS/Strapontin"
 
 # signature locale (ad hoc) : obligatoire sur Apple Silicon après modification des bibliothèques
-find "$APP/Contents/Frameworks" -name '*.dylib' -exec codesign --force --sign - {} \;
-codesign --force --sign - "$APP/Contents/MacOS/transmission-daemon"
-codesign --force --sign - "$APP"
+# Signature : STRAPONTIN_SIGN_IDENTITY (nom ou empreinte d'une identité du trousseau) donne une signature stable d'une
+# version à l'autre, pour que macOS garde les autorisations (réseau local…) ; sans elle, signature ad hoc (« - »).
+SIGN="${STRAPONTIN_SIGN_IDENTITY:--}"
+find "$APP/Contents/Frameworks" -name '*.dylib' -exec codesign --force --sign "$SIGN" {} \;
+codesign --force --sign "$SIGN" "$APP/Contents/MacOS/transmission-daemon"
+codesign --force --sign "$SIGN" "$APP"
 
 ditto -c -k --keepParent "$APP" build/Strapontin.zip
 
