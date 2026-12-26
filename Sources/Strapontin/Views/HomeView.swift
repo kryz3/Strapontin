@@ -126,7 +126,7 @@ struct HeroCarousel: View {
                     }
                     .padding(26)
                     .frame(maxWidth: 560, alignment: .leading)
-                    .logeGlass(RoundedRectangle(cornerRadius: 24, style: .continuous), dark: 0.15)
+                    .logeGlass(RoundedRectangle(cornerRadius: 24, style: .continuous), warm: 0.2)
                     .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
                     .padding(.horizontal, Theme.margin)
                     .padding(.bottom, 46)

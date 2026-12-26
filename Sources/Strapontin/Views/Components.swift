@@ -59,11 +59,11 @@ enum DisplayFont {
 
 extension View {
     /// Verre « Loge » : matériau très fin teinté ivoire, filet de laiton, ombre portée douce.
-    func logeGlass<S: InsettableShape>(_ shape: S, dark: Double = 0) -> some View {
+    func logeGlass<S: InsettableShape>(_ shape: S, dark: Double = 0, warm: Double = 0.45) -> some View {
         self.background {
             ZStack {
                 shape.fill(.ultraThinMaterial)
-                shape.fill(Theme.bordeaux.opacity(0.45))
+                shape.fill(Theme.bordeaux.opacity(warm))
                 shape.fill(Theme.ivory.opacity(0.05))
                 shape.fill(Color.black.opacity(dark))
             }

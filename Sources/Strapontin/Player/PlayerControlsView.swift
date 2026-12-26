@@ -744,13 +744,50 @@ struct VolumeControl: View {
             }
             .buttonStyle(GlassCircle(size: 38))
             .help(muted ? "Remettre le son (M)" : "Couper le son (M)")
-            Slider(value: Binding(get: { min(volume, 100) }, set: set), in: 0...100)
-                .frame(width: 84).controlSize(.mini).tint(.white)
+            VolumeBar(value: min(volume, 100), set: set)
+                .frame(width: 84)
                 .opacity(muted ? 0.35 : 1)
                 .overlay(ScrollCatcher { delta in set(min(150, max(0, volume + delta * 2))) })
                 .help("Volume : \(Int(volume)) % (↑ ↓, molette)")
         }
         .fixedSize()
+    }
+}
+
+/// Curseur de volume « Loge » : rail clair, partie remplie en laiton, bouton ivoire (le Slider mini du système
+/// se réduisait à un point blanc sur la vidéo).
+private struct VolumeBar: View {
+    let value: Double
+    let set: (Double) -> Void
+
+    var body: some View {
+        GeometryReader { g in
+            let w = max(1, g.size.width)
+            let x = w * CGFloat(min(100, max(0, value)) / 100)
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.28)).frame(height: 4)
+                Capsule().fill(Theme.gold).frame(width: x, height: 4)
+                Circle().fill(Theme.ivory).frame(width: 12, height: 12)
+                    .shadow(color: .black.opacity(0.4), radius: 2)
+                    .offset(x: min(max(0, x - 6), w - 12))
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                set(Double(min(max(0, v.location.x / w), 1)) * 100)
+            })
+        }
+        .frame(height: 20)
+        .accessibilityElement()
+        .accessibilityLabel("Volume")
+        .accessibilityValue("\(Int(value)) %")
+        .accessibilityAdjustableAction { dir in
+            switch dir {
+            case .increment: set(min(100, value + 5))
+            case .decrement: set(max(0, value - 5))
+            @unknown default: break
+            }
+        }
     }
 }
 
