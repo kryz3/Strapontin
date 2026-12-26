@@ -217,7 +217,7 @@ struct EpisodeView: View {
         let list = series.versions(current.season, current.episode)
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
-                Text(status == .owned ? "Autres versions de cet épisode" : "Versions de cet épisode").font(.system(size: 21, weight: .bold))
+                Text(status == .owned ? "Autres versions de cet épisode" : "Versions de cet épisode").font(Theme.display(27))
                 if !list.isEmpty {
                     Text("\(list.count)").font(.system(size: 17, weight: .semibold)).foregroundStyle(.secondary)
                 }

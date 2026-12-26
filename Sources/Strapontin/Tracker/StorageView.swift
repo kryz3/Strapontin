@@ -161,7 +161,7 @@ struct StorageView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 40) {
-                Text("Stockage").font(.system(size: 30, weight: .bold))
+                Text("Stockage").font(Theme.display(40))
                 ForEach(volumes) { VolumeCard(volume: $0, librarySize: librarySize) }
 
                 if watchedSize > 0 {
@@ -183,7 +183,7 @@ struct StorageView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Ce qui prend le plus de place").font(.system(size: 21, weight: .bold))
+                    Text("Ce qui prend le plus de place").font(Theme.display(27))
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 30) {
                         ForEach(bySize) { item in
                             StorageCard(item: item, size: size(item))

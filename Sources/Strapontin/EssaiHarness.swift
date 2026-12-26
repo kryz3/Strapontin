@@ -32,7 +32,9 @@ final class EssaiHarness: ObservableObject {
     /// Fenêtre d'essai invisible et traversée par les clics : l'utilisateur n'est pas gêné et ne peut pas cliquer dedans.
     static func conceal(_ w: NSWindow) {
         if w.identifier?.rawValue == WebSolver.hiddenWindowId { return }   // déjà hors écran ; transparente, Cloudflare bloque
-        if w.alphaValue != 0 { w.alphaValue = 0 }
+        // STRAPONTIN_ESSAI_VISIBLE : fenêtre affichée (toujours traversée par les clics), pour une vraie capture de l'écran
+        let visible = ProcessInfo.processInfo.environment["STRAPONTIN_ESSAI_VISIBLE"] != nil
+        if !visible, w.alphaValue != 0 { w.alphaValue = 0 }
         if !w.ignoresMouseEvents { w.ignoresMouseEvents = true }
     }
 

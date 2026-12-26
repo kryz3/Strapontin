@@ -239,7 +239,7 @@ struct SeriesFicheView: View {
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
                         Capsule().fill(.white.opacity(selected ? 0.16 : 0.08))
-                        Capsule().fill(Theme.accentText.opacity(selected ? 1 : 0.55))
+                        Capsule().fill(Theme.gold.opacity(selected ? 1 : 0.55))
                             .frame(width: list.isEmpty ? 0 : g.size.width * Double(seen) / Double(list.count))
                     }
                 }
@@ -396,11 +396,11 @@ struct SeriesFicheView: View {
                 let title = snap.season == 0 ? "Spéciaux au complet : versions" : "Saison \(snap.season) complète : versions"
                 if streamable || packsOpen != nil {
                     Button { withAnimation { packsOpen = !open } } label: {
-                        Label(title, systemImage: open ? "chevron.down" : "chevron.right").font(.system(size: 21, weight: .bold))
+                        Label(title, systemImage: open ? "chevron.down" : "chevron.right").font(Theme.display(27))
                     }
                     .buttonStyle(.plain)
                 } else {
-                    Text(title).font(.system(size: 21, weight: .bold))
+                    Text(title).font(Theme.display(27))
                 }
                 if !snap.packs.isEmpty {
                     Text("\(snap.packs.count)").font(.system(size: 17, weight: .semibold)).foregroundStyle(.secondary)
@@ -724,7 +724,7 @@ struct WatchProgressBar: View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
                 Rectangle().fill(.white.opacity(0.28))
-                Rectangle().fill(Theme.accentText).frame(width: g.size.width * min(1, max(0.03, fraction)))
+                Rectangle().fill(Theme.gold).frame(width: g.size.width * min(1, max(0.03, fraction)))
             }
         }
         .frame(height: 4)
@@ -741,6 +741,7 @@ struct SmallPill: View {
             .foregroundStyle(Color.white)
             .padding(.horizontal, 16).padding(.vertical, 8)
             .background(filled ? Theme.accent : Color.white.opacity(0.13), in: Capsule())
+            .overlay { if filled { Capsule().strokeBorder(Theme.gold, lineWidth: 1) } }
             .contentShape(Capsule())
     }
 }

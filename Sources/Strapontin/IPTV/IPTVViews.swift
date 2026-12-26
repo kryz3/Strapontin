@@ -131,7 +131,7 @@ struct LiveTVView: View {
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 20) {
-            Text("En direct").font(.system(size: 30, weight: .bold))
+            Text("En direct").font(Theme.display(40))
             if store.loading { ProgressView().controlSize(.small) }
             Spacer()
             if store.configured {
@@ -159,7 +159,7 @@ struct LiveTVView: View {
 
     private func channelGrid(_ list: [IPTVEntry], title: String) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.system(size: 21, weight: .bold))
+            Text(title).font(Theme.display(27))
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 260), spacing: 22)], alignment: .leading, spacing: 26) {
                 ForEach(list) { ChannelCard(channel: $0) }
             }
@@ -176,7 +176,7 @@ struct LiveGroupPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text(group).font(.system(size: 30, weight: .bold))
+                Text(group).font(Theme.display(40))
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 260), spacing: 22)], alignment: .leading, spacing: 26) {
                     ForEach(store.liveRows().first { $0.0 == group }?.1 ?? []) { ChannelCard(channel: $0) }
                 }
@@ -829,15 +829,15 @@ struct LiveGuideView: View {
                         }
                         .padding(.horizontal, 8)
                         .frame(width: max(8, x1 - x0 - 3), height: 46, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(current ? Theme.accent.opacity(0.35) : .white.opacity(0.08)))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(current ? Theme.accent : .clear, lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: 8).fill(current ? Theme.accent.opacity(0.32) : .white.opacity(0.06)))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(current ? Theme.glassStroke : .clear, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .help(p.detail ?? p.title)
                     .offset(x: x0)
                 }
                 // l'heure qu'il est
-                Rectangle().fill(Theme.accent).frame(width: 2, height: 50).offset(x: x(now))
+                Rectangle().fill(Theme.gold).frame(width: 2, height: 50).shadow(color: Theme.gold.opacity(0.7), radius: 4).offset(x: x(now))
             }
             .frame(width: CGFloat(hours * 60) * perMinute, height: 46, alignment: .leading)
             .clipped()

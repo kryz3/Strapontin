@@ -304,8 +304,10 @@ struct CastRemoteView: View {
                     if !subs.isEmpty {
                         Section("Dans la vidéo") {
                             ForEach(subs) { t in
-                                Button(t.label + (t.isText ? "" : " (image : pas envoyable)")) { Task { await session.setSubtitles(.embedded(t.index)) } }
-                                    .disabled(!t.isText)
+                                // en image (Blu-ray, DVD) : le Mac les lit et les change en texte (une fois, gardé ensuite)
+                                Button(t.label + (t.isText ? "" : " — lus et changés en texte par le Mac")) {
+                                    Task { await session.setSubtitles(.embedded(t.index)) }
+                                }
                             }
                         }
                     }
@@ -332,7 +334,24 @@ struct CastRemoteView: View {
                     }
                 }
             }
-            if let why = session.subtitlesUnavailable {
+            // que des sous-titres en image : on regarde tout de suite s'il en existe en texte en ligne (plus rapide)
+            if session.subtitleChoice == .none, !imageOnly.isEmpty, !cast.onlineResults.isEmpty {
+                Button {
+                    showOnline = true
+                } label: {
+                    Label("\(cast.onlineResults.count) sous-titres en texte trouvés en ligne, envoyables tout de suite", systemImage: "sparkles")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.link)
+            }
+            if let w = session.subtitleWork {
+                HStack(spacing: 8) {
+                    ProgressView(value: w).frame(width: 120)
+                    Text("Lecture des sous-titres en image… \(Int(w * 100)) %").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Text("Une fois prêts, la télé les reçoit et la vidéo reprend au même endroit. Plus rapide : « Chercher en ligne… ».")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if let why = session.subtitlesUnavailable {
                 Text("Sous-titres indisponibles : \(why).").font(.system(size: 11)).foregroundStyle(.secondary)
             } else if session.subtitleChoice != .none {
                 Text("La télé les reçoit avec la vidéo, qui reprend au même endroit à chaque changement.")
@@ -359,6 +378,18 @@ struct CastRemoteView: View {
         .font(.system(size: 13))
         .frame(maxWidth: .infinity, alignment: .leading)
         .popover(isPresented: $showOnline, arrowEdge: .bottom) { onlinePicker }
+        .onChange(of: session.tracks) { _, t in
+            let subs = t.filter { $0.kind == .subtitle }
+            if !subs.isEmpty, subs.allSatisfy({ !$0.isText }), cast.onlineResults.isEmpty, !cast.onlineSearching {
+                Task { await cast.searchOnlineSubtitles() }
+            }
+        }
+    }
+
+    /// Pistes de sous-titres toutes en image (Blu-ray) : vide s'il y a du texte.
+    private var imageOnly: [MediaTrack] {
+        let subs = session.tracks.filter { $0.kind == .subtitle }
+        return subs.allSatisfy { !$0.isText } ? subs : []
     }
 
     private var onlinePicker: some View {

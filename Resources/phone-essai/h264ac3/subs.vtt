@@ -1,0 +1,12 @@
+WEBVTT
+X-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000
+
+00:00:01.000 --> 00:00:04.000
+Sous-titre d'essai : si tu lis ceci, le WebVTT marche
+
+00:00:05.000 --> 00:00:08.000
+Accents : é è à ç ô
+
+00:00:09.000 --> 00:00:12.000
+Fin de l'essai
+

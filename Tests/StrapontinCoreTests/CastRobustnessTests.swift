@@ -389,3 +389,120 @@ final class AirPlayDiscoveryTests: XCTestCase {
         for d in box.value ?? [] { print("LIVE", d.name, d.model ?? "", d.host, d.mac ?? "", d.standby) }
     }
 }
+
+/// Nouveautés du 26/12 : sous-titres en image changés en texte et envoyés, reprise à la bonne position pendant le
+/// chargement, vidéo d'avant gardée tant que la télé peut la charger.
+@MainActor
+final class CastSubtitleImageTests: XCTestCase {
+    var tv: FakeSamsungTV!
+    var dir: URL!
+
+    override func setUp() async throws {
+        tv = FakeSamsungTV()
+        try tv.start()
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("cast-img-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    override func tearDown() async throws { tv.stop(); try? FileManager.default.removeItem(at: dir) }
+
+    final class ImagePipeline: MediaPipeline, @unchecked Sendable {
+        let base = StubPipeline(endless: true)
+        var ocrCalls = 0
+        func probe(_ source: CastMedia.Source, audioIndex: Int?) async throws -> MediaFormat { try await base.probe(source, audioIndex: audioIndex) }
+        func convert(_ source: CastMedia.Source, start: Double, audio: CastPlan.AudioAction, video: CastPlan.VideoAction,
+                     audioIndex: Int?, into sink: StreamSink) async throws {
+            try await base.convert(source, start: start, audio: audio, video: video, audioIndex: audioIndex, into: sink)
+        }
+        func tracks(_ source: CastMedia.Source) async throws -> [MediaTrack] {
+            [MediaTrack(index: 1, kind: .audio, codec: "ac3", language: "fre", title: nil, isDefault: true, channels: 6),
+             MediaTrack(index: 2, kind: .audio, codec: "eac3", language: "eng", title: nil, isDefault: false, channels: 6),
+             MediaTrack(index: 6, kind: .subtitle, codec: "hdmv_pgs_subtitle", language: "fre", title: nil, isDefault: false)]
+        }
+        func subtitleSRT(_ source: CastMedia.Source, index: Int) async throws -> Data { throw CastError.notSupported("texte") }
+        func imageSubtitleSRT(_ source: CastMedia.Source, index: Int, language: String?,
+                              progress: @escaping @Sendable (Double) -> Void) async throws -> Data {
+            ocrCalls += 1
+            for p in [0.25, 0.5, 1.0] { progress(p); try await Task.sleep(nanoseconds: 100_000_000) }
+            return Data("1\n00:00:01,000 --> 00:00:03,000\nLu dans l'image\n".utf8)
+        }
+    }
+
+    func device() async throws -> CastDevice {
+        let found = Box<CastDevice>()
+        await SSDPDiscoverer(target: ("127.0.0.1", tv.ssdpPort)).scan(timeout: 1.2) { found.set($0) }
+        return try XCTUnwrap(found.value)
+    }
+
+    func movie(_ name: String, start: Double = 0) throws -> CastMedia {
+        let u = dir.appendingPathComponent(name)
+        try Data(repeating: 0x42, count: 4_000_000).write(to: u)
+        var m = CastMedia(source: .file(u), title: name,
+                          format: MediaFormat(container: "matroska", videoCodec: "h264", audioCodec: "ac3", duration: 3600))
+        m.startAt = start
+        return m
+    }
+
+    func wait(_ s: CastSession, _ what: String, timeout: TimeInterval = 10, _ ok: @escaping (CastSession) -> Bool) async throws {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end { if ok(s) { return }; try await Task.sleep(nanoseconds: 100_000_000) }
+        XCTFail("attente « \(what) » : phase \(s.phase), position \(s.position)")
+    }
+
+    func testImageSubtitlesAreConvertedAndSentToTheTV() async throws {
+        let pipe = ImagePipeline()
+        let s = CastSession(pipeline: pipe)
+        await s.start(try movie("bluray.mkv"), on: try await device())
+        try await wait(s, "lecture") { $0.phase == .playing && !$0.tracks.isEmpty }
+        let image = try XCTUnwrap(s.tracks.first { $0.kind == .subtitle })
+        XCTAssertFalse(image.isText)
+        XCTAssertNil(s.subtitlesUnavailable, "une piste image n'empêche plus les sous-titres")
+        await s.setSubtitles(.embedded(image.index))
+        XCTAssertEqual(pipe.ocrCalls, 1)
+        XCTAssertNil(s.subtitleWork, "progression terminée")
+        XCTAssertEqual(s.subtitleChoice, .embedded(6))
+        try await wait(s, "la télé reçoit la vidéo avec les sous-titres") { _ in self.tv.currentMeta?.contains("sous-titres") == true }
+        await s.stop()
+    }
+
+    /// 26/12 (CU7105) : piste son changée pendant le chargement d'une reprise à 1:52 → le film repartait de zéro.
+    func testAudioSwitchWhileLoadingKeepsTheResumePosition() async throws {
+        tv.slowTransition = 6
+        let pipe = ImagePipeline()
+        let s = CastSession(pipeline: pipe)
+        await s.start(try movie("reprise.mkv", start: 112), on: try await device())
+        try await wait(s, "pistes lues") { !$0.tracks.isEmpty }
+        try await Task.sleep(nanoseconds: 1_500_000_000)   // position lue à 0 pendant le chargement
+        await s.setAudioTrack(2)
+        try await wait(s, "conversion relancée", timeout: 15) { _ in !pipe.base.starts.isEmpty }
+        XCTAssertEqual(pipe.base.starts.last ?? 0, 112, accuracy: 1, "reprise gardée : \(pipe.base.starts)")
+        await s.stop()
+    }
+
+    /// CastChaosTests en intégration (24 et 26/12) : « 404 pendant PLAYING ; derniers ordres : …GetTransportInfo,GetVolume,
+    /// GetMute,Play ». Pendant un renvoi (avance recoupée), la télé garde l'ancienne vidéo tant qu'elle n'a pas traité le
+    /// nouvel ordre ; un appui (pause) relisait son état à ce moment-là : ancienne vidéo « arrêtée » → retirée, puis un
+    /// ordre « lecture » de reprise → la télé relançait l'ancienne vidéo, déjà retirée.
+    func testNoStaleReplayWhileTheTVStillHoldsTheOldVideo() async throws {
+        let pipe = ImagePipeline()
+        let s = CastSession(pipeline: pipe)
+        var m = try movie("conv.mkv")
+        m.format?.audioCodec = "dts"   // recoupée par le Mac : une avance = un nouvel envoi
+        await s.start(m, on: try await device())
+        try await wait(s, "lecture") { $0.phase == .playing && $0.plan?.isConverted == true }
+        // pause puis reprise : la séance tolère un « arrêt » passager pendant 12 s (et redonne « lecture »)
+        await s.togglePause()
+        try await wait(s, "pause") { $0.phase == .paused }
+        await s.togglePause()
+        try await wait(s, "reprise") { $0.phase == .playing }
+        tv.setURIDelay = 3
+        let seek = Task { await s.seek(to: 900) }
+        try await Task.sleep(nanoseconds: 1_200_000_000)   // envoi en route : la télé tient encore l'ancienne vidéo
+        await s.togglePause()
+        await seek.value
+        tv.setURIDelay = 0
+        try await wait(s, "lecture à 15:00", timeout: 15) { $0.phase == .playing }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(tv.violations, [], "aucune vidéo retirée pendant que la télé la lit")
+        await s.stop()
+    }
+}

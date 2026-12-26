@@ -16,6 +16,10 @@ final class FakeSamsungTV: @unchecked Sendable {
     var stall = false
     /// Comme la CU7105 : après « lecture », reste « arrêtée » ce temps-là avant de lire (chargement).
     var loadingStopped: TimeInterval = 0
+    /// Comme la CU7105 avec un gros fichier : « TRANSITIONING » à 0 s un moment avant de lire.
+    var slowTransition: TimeInterval = 0
+    /// Réponse lente à SetAVTransportURI : la télé garde l'ancienne vidéo pendant ce temps (vu sur les Samsung).
+    var setURIDelay: TimeInterval = 0
     /// Comme une Samsung : une avance la met « arrêtée » ; il faut un nouvel ordre « lecture ».
     var stopsOnSeek = false
     /// Comme la CU7105 (20/12) : « pas maintenant » (701) sur Play pendant ce temps après un changement de vidéo.
@@ -136,6 +140,10 @@ final class FakeSamsungTV: @unchecked Sendable {
         let first = head.components(separatedBy: "\r\n")[0].split(separator: " ")
         let path = String(first[1])
         if path == "/dmr" { reply(c, 200, description); return }
+        if !hostile, setURIDelay > 0, head.contains("#SetAVTransportURI") {
+            queue.asyncAfter(deadline: .now() + setURIDelay) { [weak self] in self?.handleNow(c, head: head, body: body) }
+            return
+        }
         guard hostile else { handleNow(c, head: head, body: body); return }
         let isGet = head.contains("#Get")
         let roll = Double.random(in: 0..<1, using: &rng)
@@ -191,6 +199,20 @@ final class FakeSamsungTV: @unchecked Sendable {
             lock.lock(); state = "TRANSITIONING"; lock.unlock()
             ok()
             if neverFetch { return }
+            if slowTransition > 0 {
+                let d = slowTransition
+                Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(d * 1e9))
+                    guard let self else { return }
+                    self.lock.lock(); let still = self.currentURI == uri; self.lock.unlock()
+                    guard still else { return }
+                    self.fetch(uri) { [weak self] fine in
+                        guard let self else { return }
+                        self.lock.lock(); self.state = fine ? "PLAYING" : "STOPPED"; self.playStart = Date(); self.lock.unlock()
+                    }
+                }
+                return
+            }
             if hostile, loadingStopped == 0, Bool.random(using: &rng) { loadingStopped = Double.random(in: 1..<4, using: &rng) }
             if loadingStopped > 0, loadUntil == nil {
                 // chargement façon CU7105 : « STOPPED » un moment, puis lecture seulement sur un nouvel ordre

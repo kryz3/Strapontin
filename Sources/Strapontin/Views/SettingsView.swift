@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Onglets des réglages : un lien « Brancher un indexeur » ouvre directement le bon.
 enum SettingsTab: String {
-    case preferences, library, metadata, playback, downloads, indexer, iptv
+    case preferences, library, metadata, playback, downloads, indexer, iptv, iphone
     static let key = "settingsTab"
 }
 
@@ -39,8 +39,9 @@ struct SettingsView: View {
             QbitSettings().tabItem { Label("Téléchargements", systemImage: "arrow.down.circle") }.tag(SettingsTab.downloads.rawValue)
             TrackerSettings().tabItem { Label("Recherche", systemImage: "antenna.radiowaves.left.and.right") }.tag(SettingsTab.indexer.rawValue)
             IPTVSettings().tabItem { Label("TV et streaming", systemImage: "tv.and.mediabox") }.tag(SettingsTab.iptv.rawValue)
+            PhoneSettings().tabItem { Label("App web", systemImage: "globe") }.tag(SettingsTab.iphone.rawValue)
         }
-        .frame(width: 560, height: 600)
+        .frame(width: 720, height: 600)
     }
 }
 
