@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DownloadsModel.shared.start()
             MyPrefs.shared.migrateIfNeeded()
             TrackerModel.shared.start()
+            PhoneController.shared.startIfEnabled()
         }
         // « Strapontin --play a.mkv [b.mkv…] » : ouvre directement la lecture (enchaînée si plusieurs fichiers)
         if let i = args.firstIndex(of: "--play") {
