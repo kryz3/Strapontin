@@ -14,7 +14,7 @@ public struct PhoneReport: Sendable, Identifiable {
     public var ok: Bool?
 }
 
-/// Les pages et l'API que l'iPhone ouvre : appairage, page d'accueil de l'iPhone, essai de lecture.
+/// Les pages et l'API de l'app web, ouverte dans n'importe quel navigateur du réseau local : appairage, essai de lecture.
 /// Tourne sur la file du serveur (pas le fil principal) : tout ce qu'elle touche est protégé.
 public final class PhoneSite: @unchecked Sendable {
     public let pairing: PhonePairing
@@ -129,7 +129,8 @@ public final class PhoneSite: @unchecked Sendable {
         <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icon.png">
         <meta name="apple-mobile-web-app-title" content="Strapontin"><meta name="theme-color" content="#0E0A0B">
         <style>
-        body{margin:0;background:#0E0A0B;color:#EFE6D8;font:16px/1.5 -apple-system,system-ui,sans-serif;padding:max(20px,env(safe-area-inset-top)) 18px 40px}
+        body{margin:0 auto;max-width:760px;background:#0E0A0B;color:#EFE6D8;font:16px/1.5 -apple-system,system-ui,sans-serif;padding:max(20px,env(safe-area-inset-top)) 18px 40px}
+html{background:#0E0A0B}input.code{font:600 28px ui-monospace,monospace;letter-spacing:.3em;width:9ch;padding:10px 14px;border-radius:14px;border:1px solid #C9A24A;background:rgba(239,230,216,.08);color:#EFE6D8}
         h1{font:italic 400 30px/1.1 ui-serif,Georgia,serif;margin:10px 0 6px}h2{font:italic 400 22px ui-serif,Georgia,serif;margin:26px 0 8px}
         .lab{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#C9A24A;font-weight:600}
         .card{background:rgba(239,230,216,.07);border:1px solid rgba(201,162,74,.38);border-radius:18px;padding:14px;margin:12px 0}
@@ -143,7 +144,8 @@ public final class PhoneSite: @unchecked Sendable {
 
     static let notPaired = """
     <div class="lab">Strapontin</div><h1>Cet appareil n'est pas relié</h1>
-    <p>Sur le Mac, ouvre Strapontin › Réglages › iPhone et vise le QR code avec l'appareil photo.</p>
+    <p>Sur le Mac, ouvre Strapontin › Réglages › App web. Vise le QR code avec l'appareil photo, ou tape ici le code à 6 chiffres :</p>
+    <form action="/pair" method="get"><input class="code" name="c" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" aria-label="Code à 6 chiffres"> <button type="submit">Relier</button></form>
     <p class="dim">Si tu viens d'ajouter l'icône sur l'écran d'accueil et que tu vois ce message, l'appairage ne l'a pas suivie : dis-le, c'est justement ce que l'essai vérifie.</p>
     <script>fetch('/api/report?what='+encodeURIComponent('Page sans appairage')+'&standalone='+((navigator.standalone||matchMedia('(display-mode: standalone)').matches)?1:0)+'&ok=0')</script>
     """
@@ -151,12 +153,13 @@ public final class PhoneSite: @unchecked Sendable {
     static func welcome(macName: String) -> String {
         """
         <div class="lab">Appairage réussi</div><h1>Votre place est gardée</h1>
-        <p>Cet iPhone est relié au Strapontin de <b>\(esc(macName))</b>.</p>
-        <div class="card"><div class="lab">Dernière étape</div>
-        <ol><li>Touche <b>Partager</b>, en bas de Safari.</li>
-        <li>Choisis <b>« Sur l'écran d'accueil »</b>, puis <b>Ajouter</b>.</li>
-        <li>Ouvre l'icône <b>Strapontin</b> : l'appairage doit suivre, sans rescanner.</li></ol></div>
-        <p class="dim">Si « Sur l'écran d'accueil » n'apparaît pas, c'est un résultat aussi : dis-le.</p>
+        <p>Cet appareil est relié au Strapontin de <b>\(esc(macName))</b>.</p>
+        <div class="card"><div class="lab">Dernière étape : installer l'app web</div>
+        <ul><li><b>iPhone, iPad</b> : Partager, puis « Sur l'écran d'accueil ».</li>
+        <li><b>Android</b> : menu ⋮ du navigateur, puis « Installer l'application » ou « Ajouter à l'écran d'accueil ».</li>
+        <li><b>Ordinateur</b> : icône d'installation dans la barre d'adresse (Chrome, Edge), ou Fichier › Ajouter au Dock (Safari sur Mac).</li></ul>
+        <p>Ouvre ensuite l'icône <b>Strapontin</b> : l'appairage doit suivre, sans rien retaper.</p></div>
+        <p class="dim">Si l'option d'installation n'apparaît pas, c'est un résultat aussi : dis-le.</p>
         <a class="btn alt" href="/app">Faire l'essai dans Safari d'abord</a>
         <script>try{localStorage.setItem('sp_ls',new Date().toISOString())}catch(e){}</script>
         """
@@ -170,7 +173,7 @@ public final class PhoneSite: @unchecked Sendable {
         <video id="v2" playsinline controls preload="metadata" src="/essai/h264ac3/master.m3u8"></video><div id="s2" class="dim">en attente</div>
         <h2>3 · MP4 servi tel quel</h2>
         <video id="v3" playsinline controls preload="metadata" src="/essai/direct.mp4"></video><div id="s3" class="dim">en attente</div>
-        <h2>Écran verrouillé</h2><p class="dim">Lance une vidéo, verrouille l'iPhone 10 secondes, puis reviens. Le son a-t-il continué ?</p>
+        <h2>Écran verrouillé</h2><p class="dim">Sur un téléphone : lance une vidéo, verrouille l'écran 10 secondes, puis reviens. Le son a-t-il continué ?</p>
         <button onclick="say(this,'Son écran verrouillé','continue',1)">Oui, il a continué</button><button class="alt" onclick="say(this,'Son écran verrouillé','coupé',0)">Non, coupé</button>
         <h2>Sous-titres de la vidéo 2</h2>
         <button onclick="say(this,'Sous-titres','visibles',1)">Je les vois</button><button class="alt" onclick="say(this,'Sous-titres','absents',0)">Rien</button>
@@ -179,7 +182,7 @@ public final class PhoneSite: @unchecked Sendable {
         <div class="lab" id="mode">…</div><h1>Strapontin · essai</h1>
         <div class="card" id="env">Je vérifie…</div>
         \(videos)
-        <p class="dim" style="margin-top:20px">Tout part sur le Mac, dans Réglages › iPhone. Rien à recopier.</p>
+        <p class="dim" style="margin-top:20px">Tout part sur le Mac, dans Réglages › App web. Rien à recopier.</p>
         <script>
         const sa=!!navigator.standalone||matchMedia('(display-mode: standalone)').matches;
         document.getElementById('mode').textContent=sa?"Ouvert depuis l'écran d'accueil":"Ouvert dans Safari";

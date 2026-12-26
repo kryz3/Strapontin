@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 
-/// Un iPhone relié au Mac par le QR code. Le Mac ne garde que l'empreinte de son jeton, jamais le jeton lui-même.
+/// Un appareil (téléphone, tablette, ordinateur) relié au Mac par le QR code ou le code à 6 chiffres. Le Mac ne garde que l'empreinte de son jeton, jamais le jeton lui-même.
 public struct PairedPhone: Codable, Identifiable, Equatable, Sendable {
     public var id: String
     public var name: String
@@ -11,7 +11,8 @@ public struct PairedPhone: Codable, Identifiable, Equatable, Sendable {
     public var lastSeen: Date?
 }
 
-/// L'appairage des iPhone : codes à usage unique affichés en QR code, puis jeton d'appareil posé en cookie.
+/// L'appairage des appareils de l'app web : code à 6 chiffres à usage unique (dans le QR code, ou tapé sur un ordinateur),
+/// puis jeton d'appareil posé en cookie.
 ///
 /// Pourquoi un cookie : c'est la seule donnée qu'iOS (17.2 et plus) recopie de Safari vers l'icône de l'écran d'accueil.
 /// Le localStorage, lui, n'est pas recopié : l'iPhone ne garde donc rien d'autre, tout vit sur le Mac.
@@ -21,13 +22,15 @@ public final class PhonePairing: @unchecked Sendable {
     public static let cookieName = "strapontin_appareil"
     /// Le cookie dure un an ; le retirer dans les Réglages l'invalide côté Mac.
     public static let cookieMaxAge = 365 * 24 * 3600
+    /// Après autant de codes faux, le code en cours est jeté : 6 chiffres ne se devinent pas en 5 essais.
+    public static let maxWrongAttempts = 5
 
     public enum RedeemFailure: Error, Equatable {
         case unknown, expired, alreadyUsed
         /// Dit en clair, pour la page affichée sur l'iPhone.
         public var message: String {
             switch self {
-            case .unknown: return "Ce code n'est pas celui affiché par le Mac."
+            case .unknown: return "Ce code n'est pas celui affiché par le Mac (Réglages › App web)."
             case .expired: return "Ce code a expiré (il ne vaut que 2 minutes). Rescanne celui affiché sur le Mac."
             case .alreadyUsed: return "Ce code a déjà servi : chaque code ne relie qu'un seul iPhone. Rescanne le nouveau code affiché sur le Mac."
             }
@@ -39,6 +42,7 @@ public final class PhonePairing: @unchecked Sendable {
     private var _phones: [PairedPhone] = []
     private var code: (value: String, until: Date)?
     private var usedCodes: Set<String> = []
+    private var wrongAttempts = 0
 
     public init(storeURL: URL?) {
         self.storeURL = storeURL
@@ -54,18 +58,24 @@ public final class PhonePairing: @unchecked Sendable {
     public func currentCode(now: Date = Date()) -> (value: String, until: Date) {
         lock.lock(); defer { lock.unlock() }
         if let c = code, c.until > now { return c }
-        let c = (Self.randomString(bytes: 9), now.addingTimeInterval(Self.codeLifetime))
+        let c = (Self.randomDigits(6), now.addingTimeInterval(Self.codeLifetime))
         code = c
+        wrongAttempts = 0
         return c
     }
 
     /// Échange un code du QR contre un jeton d'appareil (à poser en cookie). Le code ne sert qu'une fois.
     public func redeem(_ value: String, name: String, now: Date = Date()) -> Result<String, RedeemFailure> {
+        let digits = value.filter(\.isNumber)
         lock.lock()
-        if usedCodes.contains(value) { lock.unlock(); return .failure(.alreadyUsed) }
-        guard let c = code, c.value == value else { lock.unlock(); return .failure(.unknown) }
+        guard let c = code, c.value == digits else {
+            if usedCodes.contains(digits) { lock.unlock(); return .failure(.alreadyUsed) }
+            wrongAttempts += 1
+            if wrongAttempts >= Self.maxWrongAttempts { code = nil; wrongAttempts = 0 }
+            lock.unlock(); return .failure(.unknown)
+        }
         guard c.until > now else { lock.unlock(); return .failure(.expired) }
-        usedCodes.insert(value)
+        usedCodes.insert(digits)
         code = nil
         let token = Self.randomString(bytes: 32)
         _phones.append(PairedPhone(id: UUID().uuidString, name: name, tokenHash: Self.hash(token), pairedAt: now, lastSeen: now))
@@ -115,12 +125,16 @@ public final class PhonePairing: @unchecked Sendable {
         if ua.contains("iPhone") { return "iPhone" }
         if ua.contains("iPad") { return "iPad" }
         if ua.contains("Android") { return "Téléphone Android" }
-        if ua.contains("Macintosh") { return "Mac" }
+        if ua.contains("Macintosh") || ua.contains("Windows") || ua.contains("Linux") { return "Ordinateur" }
         return "Appareil"
     }
 
     static func hash(_ token: String) -> String {
         SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func randomDigits(_ n: Int) -> String {
+        (0..<n).map { _ in String(Int.random(in: 0...9, using: &SecureRandom.shared)) }.joined()
     }
 
     static func randomString(bytes: Int) -> String {
@@ -138,5 +152,15 @@ public final class PhonePairing: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? d.write(to: storeURL, options: [.atomic])
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: storeURL.path)
+    }
+}
+
+/// Générateur aléatoire du système (SecRandomCopyBytes), pour les codes d'appairage.
+struct SecureRandom: RandomNumberGenerator {
+    static var shared = SecureRandom()
+    mutating func next() -> UInt64 {
+        var x: UInt64 = 0
+        _ = withUnsafeMutableBytes(of: &x) { SecRandomCopyBytes(kSecRandomDefault, 8, $0.baseAddress!) }
+        return x
     }
 }
