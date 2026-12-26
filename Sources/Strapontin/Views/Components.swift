@@ -19,6 +19,8 @@ enum Theme {
     static let gold = Color(red: 0.788, green: 0.635, blue: 0.290)        // #C9A24A
     /// Ivoire : teinte du verre dépoli et texte doux.
     static let ivory = Color(red: 0.937, green: 0.902, blue: 0.847)       // #EFE6D8
+    /// Bordeaux : fond chaud du verre (au lieu d'un gris délavé).
+    static let bordeaux = Color(red: 0.165, green: 0.078, blue: 0.094)    // #2A1418
     /// Filet laiton des panneaux de verre.
     static let glassStroke = gold.opacity(0.38)
     /// Titres : Fraunces italique (embarquée, Resources/Fonts), sinon l'italique à empattements du système.
@@ -61,7 +63,8 @@ extension View {
         self.background {
             ZStack {
                 shape.fill(.ultraThinMaterial)
-                shape.fill(Theme.ivory.opacity(0.06))
+                shape.fill(Theme.bordeaux.opacity(0.45))
+                shape.fill(Theme.ivory.opacity(0.05))
                 shape.fill(Color.black.opacity(dark))
             }
         }

@@ -779,7 +779,7 @@ struct GlassCircle: ButtonStyle {
         configuration.label
             .foregroundStyle(.white)
             .frame(width: size, height: size)
-            .background { if filled { ZStack { Circle().fill(.ultraThinMaterial); Circle().fill(Theme.ivory.opacity(0.06)) } } }
+            .background { if filled { ZStack { Circle().fill(.ultraThinMaterial); Circle().fill(Theme.bordeaux.opacity(0.5)); Circle().fill(Theme.ivory.opacity(0.05)) } } }
             .overlay { if filled { Circle().strokeBorder(Theme.glassStroke) } }
             .scaleEffect(configuration.isPressed ? 0.9 : 1)
             .contentShape(Circle())

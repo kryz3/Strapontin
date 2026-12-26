@@ -552,11 +552,11 @@ extension View {
     /// Capsule de la barre du haut : verre de macOS 26 et plus (Liquid Glass), sinon matériau très fin et liseré.
     @ViewBuilder func capsuleGlass() -> some View {
         if #available(macOS 26.0, *) {
-            self.glassEffect(.regular.tint(Theme.ivory.opacity(0.06)), in: Capsule())
+            self.glassEffect(.regular.tint(Theme.bordeaux.opacity(0.55)), in: Capsule())
                 .overlay(Capsule().strokeBorder(Theme.glassStroke, lineWidth: 1))
         } else {
-            self.background(.ultraThinMaterial, in: Capsule())
-                .background(Capsule().fill(Theme.ivory.opacity(0.06)))
+            self.background(Capsule().fill(Theme.bordeaux.opacity(0.55)))
+                .background(.ultraThinMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(Theme.glassStroke, lineWidth: 1))
         }
     }
