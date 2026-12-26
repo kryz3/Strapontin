@@ -18,6 +18,8 @@ final class FakeSamsungTV: @unchecked Sendable {
     var loadingStopped: TimeInterval = 0
     /// Comme la CU7105 avec un gros fichier : « TRANSITIONING » à 0 s un moment avant de lire.
     var slowTransition: TimeInterval = 0
+    /// Réponse lente à SetAVTransportURI : la télé garde l'ancienne vidéo pendant ce temps (vu sur les Samsung).
+    var setURIDelay: TimeInterval = 0
     /// Comme une Samsung : une avance la met « arrêtée » ; il faut un nouvel ordre « lecture ».
     var stopsOnSeek = false
     /// Comme la CU7105 (20/12) : « pas maintenant » (701) sur Play pendant ce temps après un changement de vidéo.
@@ -138,6 +140,10 @@ final class FakeSamsungTV: @unchecked Sendable {
         let first = head.components(separatedBy: "\r\n")[0].split(separator: " ")
         let path = String(first[1])
         if path == "/dmr" { reply(c, 200, description); return }
+        if !hostile, setURIDelay > 0, head.contains("#SetAVTransportURI") {
+            queue.asyncAfter(deadline: .now() + setURIDelay) { [weak self] in self?.handleNow(c, head: head, body: body) }
+            return
+        }
         guard hostile else { handleNow(c, head: head, body: body); return }
         let isGet = head.contains("#Get")
         let roll = Double.random(in: 0..<1, using: &rng)

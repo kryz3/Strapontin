@@ -477,4 +477,32 @@ final class CastSubtitleImageTests: XCTestCase {
         XCTAssertEqual(pipe.base.starts.last ?? 0, 112, accuracy: 1, "reprise gardée : \(pipe.base.starts)")
         await s.stop()
     }
+
+    /// CastChaosTests en intégration (24 et 26/12) : « 404 pendant PLAYING ; derniers ordres : …GetTransportInfo,GetVolume,
+    /// GetMute,Play ». Pendant un renvoi (avance recoupée), la télé garde l'ancienne vidéo tant qu'elle n'a pas traité le
+    /// nouvel ordre ; un appui (pause) relisait son état à ce moment-là : ancienne vidéo « arrêtée » → retirée, puis un
+    /// ordre « lecture » de reprise → la télé relançait l'ancienne vidéo, déjà retirée.
+    func testNoStaleReplayWhileTheTVStillHoldsTheOldVideo() async throws {
+        let pipe = ImagePipeline()
+        let s = CastSession(pipeline: pipe)
+        var m = try movie("conv.mkv")
+        m.format?.audioCodec = "dts"   // recoupée par le Mac : une avance = un nouvel envoi
+        await s.start(m, on: try await device())
+        try await wait(s, "lecture") { $0.phase == .playing && $0.plan?.isConverted == true }
+        // pause puis reprise : la séance tolère un « arrêt » passager pendant 12 s (et redonne « lecture »)
+        await s.togglePause()
+        try await wait(s, "pause") { $0.phase == .paused }
+        await s.togglePause()
+        try await wait(s, "reprise") { $0.phase == .playing }
+        tv.setURIDelay = 3
+        let seek = Task { await s.seek(to: 900) }
+        try await Task.sleep(nanoseconds: 1_200_000_000)   // envoi en route : la télé tient encore l'ancienne vidéo
+        await s.togglePause()
+        await seek.value
+        tv.setURIDelay = 0
+        try await wait(s, "lecture à 15:00", timeout: 15) { $0.phase == .playing }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(tv.violations, [], "aucune vidéo retirée pendant que la télé la lit")
+        await s.stop()
+    }
 }

@@ -70,6 +70,9 @@ public final class CastSession: ObservableObject {
     private var starting = false
     /// La télé a dit « lecture » pour ce qui est en cours : avant ça, un « arrêté » veut dire « en chargement ».
     private var sawPlaying = false
+    /// Envois en cours (ordres à la télé pas encore tous passés) : l'état qu'elle donne alors est celui de l'ancienne
+    /// vidéo, sur lequel il ne faut rien décider (ni la retirer, ni lui redonner « lecture »).
+    private var sending = 0
     /// Position de reprise à demander une fois que la télé lit vraiment (une avance pendant le chargement la perd).
     private var pendingSeek: Double?
     private var lastState: RendererStatus.State?
@@ -233,6 +236,8 @@ public final class CastSession: ObservableObject {
     private func send(at start: Double, generation gen: Int? = nil) async {
         let gen = gen ?? generation
         guard gen == generation, let media, let plan, let device, let renderer else { return }
+        sending += 1
+        defer { sending -= 1 }
         poll?.cancel()
         // un état lu juste avant (encore en route) ne doit pas être pris pour celui de la nouvelle vidéo : notre propre
         // « Stop » serait vu comme un arrêt fait sur la télé
@@ -379,6 +384,15 @@ public final class CastSession: ObservableObject {
             return
         }
         guard gen == generation, self.published == published else { return }
+        // un envoi est en route : la télé n'a peut-être pas encore pris la nouvelle vidéo. Son état (« arrêtée » sur
+        // l'ancienne) ne dit rien de la nouvelle : sur cet état, l'ancienne vidéo était retirée puis relancée par un
+        // ordre « lecture » → 404 (CastChaosTests en intégration, 24 et 26/12 ; reproduit par
+        // testNoStaleReplayWhileTheTVStillHoldsTheOldVideo)
+        if sending > 0 {
+            if let v = s.volume { volume = v }
+            if let m = s.muted { muted = m }
+            return
+        }
         retireOld(tvURI: s.currentURI, tvState: s.state)
         if s.state != lastState {
             note("état de la télé : \(s.state.rawValue)\(s.position.map { " à \(Int($0)) s" } ?? "")")
@@ -391,6 +405,8 @@ public final class CastSession: ObservableObject {
 
         // la télé lit-elle encore notre vidéo ? (une autre app, une autre source, un autre téléphone l'a prise)
         let token = published.pathComponents.dropLast().last ?? ""
+        // un ordre « lecture » ne part que si la télé tient bien notre vidéo actuelle (sinon elle relancerait une autre)
+        let tvOnOurs = s.currentURI.map { $0.isEmpty || token.isEmpty || $0.contains(token) } ?? true
         if let uri = s.currentURI, !uri.isEmpty, !token.isEmpty {
             if uri.contains(token) { seenOurURI = true }
             // une autre adresse après avoir lu la nôtre : quelqu'un a pris la télé (pas : elle n'a pas encore pris la nôtre)
@@ -445,7 +461,7 @@ public final class CastSession: ObservableObject {
             if !sawPlaying, elapsed > 40, Date().timeIntervalSince(lastReplay) > 10 {
                 lastReplay = Date()
                 note("toujours en chargement après \(Int(elapsed)) s : nouvel ordre « lecture »")
-                try? await renderer.play()
+                if tvOnOurs { try? await renderer.play() }
             }
         case .stopped, .noMedia:
             if let d = duration, d > 0, position > d - 20 {
@@ -458,7 +474,7 @@ public final class CastSession: ObservableObject {
                 if Date().timeIntervalSince(lastReplay) > 4 {
                     lastReplay = Date()
                     note("arrêt passager après une avance : nouvel ordre « lecture »")
-                    try? await renderer.play()
+                    if tvOnOurs { try? await renderer.play() }
                 }
             } else if sawPlaying, elapsed > 4 {
                 // arrêtée sur la télé (touche Stop, Retour, veille) : on le dit, et « Reprendre » repart d'ici
@@ -472,7 +488,7 @@ public final class CastSession: ObservableObject {
                 if Date().timeIntervalSince(lastReplay) > 5, elapsed > 3 {
                     lastReplay = Date()
                     note("la télé est à l'arrêt sans avoir lu : nouvel ordre « lecture »")
-                    try? await renderer.play()
+                    if tvOnOurs { try? await renderer.play() }
                 }
             }
         case .unknown:
