@@ -1,7 +1,7 @@
 import StrapontinCore
 import SwiftUI
 
-/// Réglages › iPhone : allumer l'accès, relier un iPhone par QR code, voir et retirer les appareils, suivre l'essai.
+/// Réglages › App web : allumer l'accès, relier un appareil (iPhone, tablette, autre ordinateur) par QR code, voir et retirer les appareils, suivre l'essai.
 struct PhoneSettings: View {
     @ObservedObject private var phone = PhoneController.shared
     @AppStorage(PhoneController.enabledKey) private var enabled = false
@@ -9,12 +9,12 @@ struct PhoneSettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Permettre à un iPhone de se connecter", isOn: Binding(get: { enabled }, set: { phone.setEnabled($0) }))
+                Toggle("Ouvrir Strapontin aux appareils du réseau local", isOn: Binding(get: { enabled }, set: { phone.setEnabled($0) }))
                 if let problem = phone.problem {
                     Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
             } footer: {
-                Text("L'iPhone ouvre Strapontin dans Safari, sur le même Wi-Fi que ce Mac. Rien ne passe par Internet, et seul un iPhone relié par le QR code est reconnu.")
+                Text("Un téléphone, une tablette ou un autre ordinateur ouvre Strapontin dans son navigateur, sur le même Wi-Fi que ce Mac. Rien ne passe par Internet, et seul un appareil relié par le QR code est reconnu.")
                     .foregroundStyle(.secondary)
             }
 
@@ -29,13 +29,17 @@ struct PhoneSettings: View {
                     if let c = phone.code {
                         TimelineView(.periodic(from: .now, by: 1)) { ctx in
                             let left = max(0, Int(c.until.timeIntervalSince(ctx.date)))
-                            Text("Ce code ne sert qu'une fois et change dans \(left) s.").font(.callout).foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Code : \(String(c.value.prefix(3))) \(String(c.value.dropFirst(3)))")
+                                    .font(.system(.title2, design: .monospaced)).bold().textSelection(.enabled)
+                                Text("Ce code ne sert qu'une fois et change dans \(left) s.").font(.callout).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 } header: {
-                    Text("Relier un iPhone")
+                    Text("Relier un appareil")
                 } footer: {
-                    Text("Vise le premier code avec l'appareil photo de l'iPhone. S'il n'ouvre rien, prends le second : le nom du Mac ne marche pas sur ton réseau.")
+                    Text("Vise le premier code avec l'appareil photo du téléphone ou de la tablette. S'il n'ouvre rien, prends le second : le nom du Mac ne marche pas sur ton réseau. Sur un ordinateur, ouvre l'adresse dans le navigateur et tape le code à 6 chiffres.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -46,7 +50,7 @@ struct PhoneSettings: View {
                 }
                 ForEach(phone.phones) { p in
                     HStack {
-                        Image(systemName: "iphone")
+                        Image(systemName: p.name.contains("iPad") ? "ipad" : (p.name == "Mac" || p.name == "Ordinateur" ? "laptopcomputer" : "iphone"))
                         VStack(alignment: .leading) {
                             Text(p.name)
                             Text(seen(p)).font(.caption).foregroundStyle(.secondary)
@@ -72,7 +76,7 @@ struct PhoneSettings: View {
                     }
                     Button("Effacer") { phone.clearReports() }
                 } header: {
-                    Text("Ce que l'iPhone a rapporté")
+                    Text("Ce que les appareils ont rapporté")
                 } footer: {
                     Text("Aussi dans ~/Library/Logs/Strapontin/iphone.log.").foregroundStyle(.secondary)
                 }

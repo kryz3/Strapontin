@@ -70,3 +70,23 @@ final class PhonePairingTests: XCTestCase {
         XCTAssertEqual(status, 403)
     }
 }
+
+final class PhonePairingAttemptsTests: XCTestCase {
+    func testSixDigitCodeTypedWithSpace() {
+        let p = PhonePairing(storeURL: nil)
+        let c = p.currentCode().value
+        XCTAssertEqual(c.count, 6)
+        XCTAssertTrue(c.allSatisfy(\.isNumber))
+        if case .failure(let f) = p.redeem(String(c.prefix(3)) + " " + String(c.dropFirst(3)), name: "x") {
+            XCTFail("code tapé avec une espace refusé : \(f)")
+        }
+    }
+
+    func testWrongAttemptsThrowTheCodeAway() {
+        let p = PhonePairing(storeURL: nil)
+        let c = p.currentCode().value
+        let wrong = c == "000000" ? "111111" : "000000"
+        for _ in 0..<PhonePairing.maxWrongAttempts { _ = p.redeem(wrong, name: "x") }
+        XCTAssertEqual(p.redeem(c, name: "x"), .failure(.unknown), "après 5 codes faux, l'ancien code ne vaut plus rien")
+    }
+}
