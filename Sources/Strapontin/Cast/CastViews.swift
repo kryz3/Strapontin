@@ -334,6 +334,16 @@ struct CastRemoteView: View {
                     }
                 }
             }
+            // que des sous-titres en image : on regarde tout de suite s'il en existe en texte en ligne (plus rapide)
+            if session.subtitleChoice == .none, !imageOnly.isEmpty, !cast.onlineResults.isEmpty {
+                Button {
+                    showOnline = true
+                } label: {
+                    Label("\(cast.onlineResults.count) sous-titres en texte trouvés en ligne, envoyables tout de suite", systemImage: "sparkles")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.link)
+            }
             if let w = session.subtitleWork {
                 HStack(spacing: 8) {
                     ProgressView(value: w).frame(width: 120)
@@ -368,6 +378,18 @@ struct CastRemoteView: View {
         .font(.system(size: 13))
         .frame(maxWidth: .infinity, alignment: .leading)
         .popover(isPresented: $showOnline, arrowEdge: .bottom) { onlinePicker }
+        .onChange(of: session.tracks) { _, t in
+            let subs = t.filter { $0.kind == .subtitle }
+            if !subs.isEmpty, subs.allSatisfy({ !$0.isText }), cast.onlineResults.isEmpty, !cast.onlineSearching {
+                Task { await cast.searchOnlineSubtitles() }
+            }
+        }
+    }
+
+    /// Pistes de sous-titres toutes en image (Blu-ray) : vide s'il y a du texte.
+    private var imageOnly: [MediaTrack] {
+        let subs = session.tracks.filter { $0.kind == .subtitle }
+        return subs.allSatisfy { !$0.isText } ? subs : []
     }
 
     private var onlinePicker: some View {
