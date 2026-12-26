@@ -130,7 +130,7 @@ public final class PhoneSite: @unchecked Sendable {
         <meta name="apple-mobile-web-app-title" content="Strapontin"><meta name="theme-color" content="#0E0A0B">
         <style>
         body{margin:0 auto;max-width:760px;background:#0E0A0B;color:#EFE6D8;font:16px/1.5 -apple-system,system-ui,sans-serif;padding:max(20px,env(safe-area-inset-top)) 18px 40px}
-html{background:#0E0A0B}input.code{font:600 28px ui-monospace,monospace;letter-spacing:.3em;width:9ch;padding:10px 14px;border-radius:14px;border:1px solid #C9A24A;background:rgba(239,230,216,.08);color:#EFE6D8}
+        html{background:#0E0A0B}input.code{font:600 28px ui-monospace,monospace;letter-spacing:.3em;width:9ch;padding:10px 14px;border-radius:14px;border:1px solid #C9A24A;background:rgba(239,230,216,.08);color:#EFE6D8}
         h1{font:italic 400 30px/1.1 ui-serif,Georgia,serif;margin:10px 0 6px}h2{font:italic 400 22px ui-serif,Georgia,serif;margin:26px 0 8px}
         .lab{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#C9A24A;font-weight:600}
         .card{background:rgba(239,230,216,.07);border:1px solid rgba(201,162,74,.38);border-radius:18px;padding:14px;margin:12px 0}
