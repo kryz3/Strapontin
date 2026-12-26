@@ -212,14 +212,14 @@ private struct TopBar: View {
                 if let count {
                     Text("\(count)").font(.system(size: 10, weight: .bold)).monospacedDigit()
                         .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Theme.accent, in: Capsule()).foregroundStyle(.white)
+                        .background(tab == t ? Theme.gold : Theme.accent, in: Capsule()).foregroundStyle(tab == t ? Color.black : .white)
                 }
             }
-            .font(.system(size: 13, weight: tab == t ? .semibold : .medium))
-            .foregroundStyle(tab == t ? Color.black : Color.white.opacity(0.85))
+            .font(tab == t ? Theme.display(15) : .system(size: 13, weight: .medium))
+            .foregroundStyle(tab == t ? Color.white : Color.white.opacity(0.85))
             .padding(.horizontal, 14).frame(height: 26)
             .background {
-                if tab == t { Capsule().fill(.white.opacity(0.92)).matchedGeometryEffect(id: "sel", in: selection) }
+                if tab == t { Capsule().fill(Theme.accent).matchedGeometryEffect(id: "sel", in: selection) }
             }
             .contentShape(Capsule())
         }
@@ -229,10 +229,10 @@ private struct TopBar: View {
     private func icon(_ name: String, _ t: TopTab, help: String) -> some View {
         Button { GoTo.open(t.rawValue) } label: {
             Image(systemName: name).font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(tab == t ? Color.black : Color.white.opacity(0.85))
+                .foregroundStyle(Color.white.opacity(tab == t ? 1 : 0.85))
                 .frame(width: 30, height: 26)
                 .background {
-                    if tab == t { Capsule().fill(.white.opacity(0.92)).matchedGeometryEffect(id: "sel", in: selection) }
+                    if tab == t { Capsule().fill(Theme.accent).matchedGeometryEffect(id: "sel", in: selection) }
                 }
                 .contentShape(Capsule())
         }
@@ -453,7 +453,7 @@ struct GridPage<Controls: View>: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(title).font(.system(size: 30, weight: .bold))
+                    Text(title).font(Theme.display(40))
                     if !(items.isEmpty && downloads.isEmpty && footer != nil) {
                         Text("\(items.count + downloads.count)").font(.system(size: 17, weight: .semibold)).foregroundStyle(.secondary)
                     }
@@ -552,10 +552,12 @@ extension View {
     /// Capsule de la barre du haut : verre de macOS 26 et plus (Liquid Glass), sinon matériau très fin et liseré.
     @ViewBuilder func capsuleGlass() -> some View {
         if #available(macOS 26.0, *) {
-            self.glassEffect(.regular, in: Capsule())
+            self.glassEffect(.regular.tint(Theme.ivory.opacity(0.06)), in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.glassStroke, lineWidth: 1))
         } else {
             self.background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(.white.opacity(0.12), lineWidth: 0.5))
+                .background(Capsule().fill(Theme.ivory.opacity(0.06)))
+                .overlay(Capsule().strokeBorder(Theme.glassStroke, lineWidth: 1))
         }
     }
 

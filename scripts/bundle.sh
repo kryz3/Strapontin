@@ -43,6 +43,9 @@ rm -rf "$APP" build/AppIcon.iconset build/dmg build/Strapontin.dmg build/Strapon
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/Strapontin"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+# police des titres (Fraunces italique, licence OFL jointe)
+mkdir -p "$APP/Contents/Resources/Fonts"
+cp Resources/Fonts/Fraunces-Italic.ttf Resources/Fonts/Fraunces-OFL.txt "$APP/Contents/Resources/Fonts/"
 PLIST="$APP/Contents/Info.plist"
 pb() { /usr/libexec/PlistBuddy -c "$1" "$PLIST" >/dev/null; }
 [ -n "${STRAPONTIN_VERSION:-}" ] && pb "Set :CFBundleShortVersionString $STRAPONTIN_VERSION"

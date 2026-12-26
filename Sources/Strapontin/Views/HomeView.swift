@@ -106,7 +106,8 @@ struct HeroCarousel: View {
                                            .init(color: Theme.background, location: 1)], startPoint: .top, endPoint: .bottom)
 
                     VStack(alignment: .leading, spacing: 14) {
-                        TitleLogo(item: item, maxWidth: 460, maxHeight: 150, fontSize: 50)
+                        Text("À L'AFFICHE").font(.system(size: 11, weight: .semibold)).kerning(1.5).foregroundStyle(Theme.gold)
+                        TitleLogo(item: item, maxWidth: 460, maxHeight: 130, fontSize: 56)
                             .id(item.id)
                             .transition(.opacity)
                         MetaLine(item: item)
@@ -123,6 +124,10 @@ struct HeroCarousel: View {
                         }
                         .padding(.top, 6)
                     }
+                    .padding(26)
+                    .frame(maxWidth: 560, alignment: .leading)
+                    .logeGlass(RoundedRectangle(cornerRadius: 24, style: .continuous), dark: 0.15)
+                    .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
                     .padding(.horizontal, Theme.margin)
                     .padding(.bottom, 46)
                     .animation(.easeInOut(duration: 0.5), value: index)
@@ -130,7 +135,7 @@ struct HeroCarousel: View {
                     if items.count > 1 {
                         HStack(spacing: 7) {
                             ForEach(items.indices, id: \.self) { i in
-                                Capsule().fill(.white.opacity(i == index ? 0.95 : 0.35))
+                                Capsule().fill(i == index ? Theme.gold : .white.opacity(0.35))
                                     .frame(width: i == index ? 20 : 7, height: 7)
                                     .onTapGesture { withAnimation(.easeInOut(duration: 0.8)) { index = i } }
                             }
@@ -216,6 +221,7 @@ struct PlayPill: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 26).padding(.vertical, 11)
                 .background(Theme.accent, in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.gold, lineWidth: 1))
                 .scaleEffect(hover ? 1.04 : 1)
                 .shadow(color: .black.opacity(0.3), radius: hover ? 12 : 4, y: 3)
         }
@@ -231,8 +237,7 @@ struct CircleButtonStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(.white)
             .frame(width: size, height: size)
-            .background(.ultraThinMaterial, in: Circle())
-            .overlay(Circle().stroke(.white.opacity(0.15)))
+            .logeGlass(Circle())
             .scaleEffect(configuration.isPressed ? 0.92 : 1)
             .contentShape(Circle())
     }

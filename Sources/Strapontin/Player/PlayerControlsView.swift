@@ -282,7 +282,7 @@ struct PlayerControlsView: View {
                         if let n = live.number { Text("\(n)").font(.system(size: 12, weight: .bold).monospacedDigit()).foregroundStyle(.white.opacity(0.7)) }
                         Text(live.group.uppercased()).font(.system(size: 10, weight: .heavy)).kerning(0.6).foregroundStyle(.white.opacity(0.6))
                     }
-                    Text(live.name).font(.system(size: 24, weight: .bold)).foregroundStyle(.white)
+                    Text(live.name).font(Theme.display(30)).foregroundStyle(.white)
                 }
             }
             if let now = live.now {
@@ -306,9 +306,9 @@ struct PlayerControlsView: View {
                 HStack(spacing: 30) {
                     transport("chevron.up", size: 20) { actions.zap(-1) }.help("Chaîne précédente (↑)")
                     Button(action: actions.togglePause) {
-                        Image(systemName: model.paused ? "play.fill" : "pause.fill").font(.system(size: 30, weight: .bold))
+                        Image(systemName: model.paused ? "play.fill" : "pause.fill").font(.system(size: 28, weight: .bold))
                     }
-                    .buttonStyle(GlassCircle(size: 64))
+                    .buttonStyle(VelvetCircle(size: 70))
                     transport("chevron.down", size: 20) { actions.zap(1) }.help("Chaîne suivante (↓)")
                 }
                 HStack(spacing: 14) {
@@ -354,9 +354,9 @@ struct PlayerControlsView: View {
             if !model.mini {
             VStack(alignment: .leading, spacing: 3) {
                 if let s = model.subtitle {
-                    Text(s.uppercased()).font(.system(size: 11, weight: .heavy)).kerning(0.8).foregroundStyle(.white.opacity(0.7))
+                    Text(s.uppercased()).font(.system(size: 11, weight: .heavy)).kerning(1.2).foregroundStyle(Theme.gold)
                 }
-                Text(model.title).font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
+                Text(model.title).font(Theme.display(34)).foregroundStyle(.white)
             }
             .opacity(model.scrubbing ? 0 : 1)
             .animation(.easeOut(duration: 0.15), value: model.scrubbing)
@@ -394,9 +394,9 @@ struct PlayerControlsView: View {
                 HStack(spacing: 30) {
                     transport("gobackward.10", size: 22) { actions.seek(by: -10) }
                     Button(action: actions.togglePause) {
-                        Image(systemName: model.paused ? "play.fill" : "pause.fill").font(.system(size: 30, weight: .bold))
+                        Image(systemName: model.paused ? "play.fill" : "pause.fill").font(.system(size: 28, weight: .bold))
                     }
-                    .buttonStyle(GlassCircle(size: 64))
+                    .buttonStyle(VelvetCircle(size: 70))
                     transport("goforward.10", size: 22) { actions.seek(by: 10) }
                 }
 
@@ -779,9 +779,24 @@ struct GlassCircle: ButtonStyle {
         configuration.label
             .foregroundStyle(.white)
             .frame(width: size, height: size)
-            .background { if filled { Circle().fill(.ultraThinMaterial) } }
-            .overlay { if filled { Circle().stroke(.white.opacity(0.12)) } }
+            .background { if filled { ZStack { Circle().fill(.ultraThinMaterial); Circle().fill(Theme.ivory.opacity(0.06)) } } }
+            .overlay { if filled { Circle().strokeBorder(Theme.glassStroke) } }
             .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .contentShape(Circle())
+    }
+}
+
+/// Bouton lecture/pause : velours rouge cerclé de laiton, avec un léger halo.
+struct VelvetCircle: ButtonStyle {
+    var size: CGFloat = 70
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(Circle().fill(Theme.accent))
+            .overlay(Circle().strokeBorder(Theme.gold, lineWidth: 1.5))
+            .shadow(color: Theme.accent.opacity(0.5), radius: 18)
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
             .contentShape(Circle())
     }
 }
@@ -790,8 +805,7 @@ struct GlassCapsule: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(.white)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.12)))
+            .logeGlass(Capsule())
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
     }
 }
@@ -820,7 +834,7 @@ struct Scrubber: View {
             let active = previewX != nil
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.25))
-                Capsule().fill(.white).frame(width: w * frac)
+                Capsule().fill(Theme.gold).frame(width: w * frac)
             }
             .frame(height: active ? 8 : 4)
             .overlay(alignment: .bottomLeading) {

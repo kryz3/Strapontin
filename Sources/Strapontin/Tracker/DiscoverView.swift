@@ -105,7 +105,7 @@ struct MyListPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Text("Ma liste").font(.system(size: 30, weight: .bold)).padding(.horizontal, Theme.margin)
+                Text("Ma liste").font(Theme.display(40)).padding(.horizontal, Theme.margin)
                 if titles.isEmpty {
                     ContentUnavailableView("Ta liste est vide", systemImage: "plus.circle",
                                            description: Text("Sur la fiche d'un film ou d'une série, « + » l'ajoute ici. Les nouveaux épisodes des séries de ta liste se téléchargent tout seuls quand les téléchargements sont configurés."))
@@ -408,7 +408,7 @@ struct TMDbShelf: View {
     var body: some View {
         if !results.isEmpty, grid {
             VStack(alignment: .leading, spacing: 14) {
-                Text(title).font(.system(size: 21, weight: .bold))
+                Text(title).font(Theme.display(27))
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 160), spacing: 26)], alignment: .leading, spacing: 30) {
                     ForEach(results) { r in
                         TMDbPosterCard(result: r, versions: availability?[Media.key(r.kind, r.id)])
@@ -418,7 +418,7 @@ struct TMDbShelf: View {
             .padding(.horizontal, Theme.margin)
         } else if !results.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
-                Text(title).font(.system(size: 21, weight: .bold)).padding(.horizontal, Theme.margin)
+                Text(title).font(Theme.display(27)).padding(.horizontal, Theme.margin)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 22) {
                         ForEach(results) { r in
@@ -745,7 +745,7 @@ struct PreviewDetailView: View {
                 // repliée par défaut : « Télécharger » prend la meilleure version, ce détail est pour qui veut choisir
                 Button { withAnimation { versionsOpen.toggle() } } label: {
                     Label("Versions à télécharger", systemImage: versionsOpen ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 21, weight: .bold))
+                        .font(Theme.display(27))
                 }
                 .buttonStyle(.plain)
                 if !versions.isEmpty {

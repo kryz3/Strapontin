@@ -52,7 +52,7 @@ struct HistoryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                Text("Historique").font(.system(size: 30, weight: .bold))
+                Text("Historique").font(Theme.display(40))
                 if entries.isEmpty {
                     ContentUnavailableView("Rien regardé pour l'instant", systemImage: "clock.arrow.circlepath",
                                            description: Text("Ce que tu regardes apparaît ici, du plus récent au plus ancien."))
