@@ -95,6 +95,26 @@ public struct FFmpegPipeline: MediaPipeline {
         }
     }
 
+    /// Sous-titres en image : texte reconnu sur le Mac, gardé en cache (une piste se convertit une seule fois).
+    public func imageSubtitleSRT(_ source: CastMedia.Source, index: Int, language: String?,
+                                 progress: @escaping @Sendable (Double) -> Void) async throws -> Data {
+        guard case .file(let f) = source else { throw CastError.notSupported("lire les sous-titres en image d'un flux") }
+        let cache = Self.ocrCache(f, index: index)
+        if let d = try? Data(contentsOf: cache), !d.isEmpty { progress(1); return d }
+        let d = try await ImageSubtitleOCR.srt(file: f, index: index, language: language, progress: progress)
+        try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? d.write(to: cache, options: .atomic)
+        return d
+    }
+
+    /// ~/Library/Caches/Strapontin/sous-titres-texte/<nom>-<taille>-<piste>.srt
+    static func ocrCache(_ f: URL, index: Int) -> URL {
+        let size = (try? FileManager.default.attributesOfItem(atPath: f.path)[.size] as? Int64) ?? 0
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Strapontin/sous-titres-texte", isDirectory: true)
+        return base.appendingPathComponent("\(f.deletingPathExtension().lastPathComponent)-\(size)-\(index).srt")
+    }
+
     public func subtitleSRT(_ source: CastMedia.Source, index: Int) async throws -> Data {
         let p = Self.parts(source)
         final class Buf: @unchecked Sendable { var d = Data() }

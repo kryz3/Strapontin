@@ -544,3 +544,101 @@ end:
     avformat_close_input(&ic);
     return ret;
 }
+
+/// Une image de sous-titres (tous ses rectangles) en niveaux de gris : texte sombre sur fond blanc, marge de 8 px.
+static int emit_bitmap(AVSubtitle *sub, int64_t start, int64_t end, cr_bitmap_cb cb, void *opaque) {
+    int x0 = INT32_MAX, y0 = INT32_MAX, x1 = 0, y1 = 0, n = 0;
+    for (unsigned i = 0; i < sub->num_rects; i++) {
+        AVSubtitleRect *r = sub->rects[i];
+        if (r->type != SUBTITLE_BITMAP || r->w <= 0 || r->h <= 0) continue;
+        if (r->x < x0) x0 = r->x;
+        if (r->y < y0) y0 = r->y;
+        if (r->x + r->w > x1) x1 = r->x + r->w;
+        if (r->y + r->h > y1) y1 = r->y + r->h;
+        n++;
+    }
+    if (!n) return 0;
+    const int pad = 8, w = x1 - x0 + 2 * pad, h = y1 - y0 + 2 * pad;
+    if (w > 8192 || h > 8192) return 0;
+    uint8_t *g = malloc((size_t)w * h);
+    if (!g) return 0;
+    memset(g, 255, (size_t)w * h);
+    for (unsigned i = 0; i < sub->num_rects; i++) {
+        AVSubtitleRect *r = sub->rects[i];
+        if (r->type != SUBTITLE_BITMAP || r->w <= 0 || r->h <= 0) continue;
+        const uint32_t *pal = (const uint32_t *)r->data[1];
+        for (int y = 0; y < r->h; y++) {
+            const uint8_t *row = r->data[0] + (size_t)y * r->linesize[0];
+            uint8_t *out = g + (size_t)(r->y - y0 + pad + y) * w + (r->x - x0 + pad);
+            for (int x = 0; x < r->w; x++) {
+                uint32_t c = pal[row[x]];
+                int a = (c >> 24) & 0xff, rr = (c >> 16) & 0xff, gg = (c >> 8) & 0xff, bb = c & 0xff;
+                int lum = (rr * 299 + gg * 587 + bb * 114) / 1000;
+                // le texte (clair et opaque) devient sombre ; le contour et le fond restent clairs
+                int ink = a * lum / 255;
+                out[x] = (uint8_t)(255 - ink);
+            }
+        }
+    }
+    int ret = cb(opaque, start, end, w, h, g);
+    free(g);
+    return ret;
+}
+
+int cr_extract_bitmaps(const char *url, int index, cr_bitmap_cb cb, void *opaque, volatile int *progress,
+                       volatile int *cancel, char *err, int errlen) {
+    AVFormatContext *ic = NULL;
+    AVCodecContext *dec = NULL;
+    int ret = 0;
+    int r = open_input(&ic, url, NULL, NULL, 0, cancel, err, errlen);
+    if (r < 0) return r;
+    if (index < 0 || index >= (int)ic->nb_streams || ic->streams[index]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) {
+        say(err, errlen, "%s", "piste de sous-titres introuvable"); ret = -1; goto end;
+    }
+    AVStream *in = ic->streams[index];
+    const AVCodec *dc = avcodec_find_decoder(in->codecpar->codec_id);
+    if (!dc) { say(err, errlen, "%s", "sous-titres illisibles"); ret = -1; goto end; }
+    dec = avcodec_alloc_context3(dc);
+    avcodec_parameters_to_context(dec, in->codecpar);
+    dec->pkt_timebase = in->time_base;
+    if (avcodec_open2(dec, dc, NULL) < 0) { say(err, errlen, "%s", "sous-titres illisibles"); ret = -1; goto end; }
+    for (unsigned i = 0; i < ic->nb_streams; i++) if ((int)i != index) ic->streams[i]->discard = AVDISCARD_ALL;
+    int64_t total = ic->duration > 0 ? ic->duration / 1000 : 0;   // ms
+    // une image affichée « jusqu'à la suivante » (PGS) : gardée en attente, terminée par l'image ou l'effacement suivant
+    AVSubtitle pending; int has_pending = 0; int64_t pend_start = 0, pend_end = -1;
+    AVPacket *pkt = av_packet_alloc();
+    while (!(cancel && *cancel) && av_read_frame(ic, pkt) >= 0) {
+        if (pkt->stream_index != index) { av_packet_unref(pkt); continue; }
+        AVSubtitle sub; int got = 0;
+        if (avcodec_decode_subtitle2(dec, &sub, &got, pkt) >= 0 && got) {
+            int64_t base = pkt->pts != AV_NOPTS_VALUE ? av_rescale_q(pkt->pts, in->time_base, (AVRational){1, 1000}) : 0;
+            int64_t s = base + sub.start_display_time;
+            if (has_pending) {
+                int64_t e = pend_end > pend_start ? pend_end : s;
+                if (e > s) e = s;
+                if (e > pend_start && cb) emit_bitmap(&pending, pend_start, e, cb, opaque);
+                avsubtitle_free(&pending); has_pending = 0;
+            }
+            if (sub.num_rects > 0) {
+                pending = sub; has_pending = 1; pend_start = s;
+                pend_end = (sub.end_display_time > sub.start_display_time && sub.end_display_time < 600000)
+                    ? base + sub.end_display_time : -1;
+            } else {
+                avsubtitle_free(&sub);
+            }
+            if (progress && total > 0) { int p = (int)(s * 1000 / total); *progress = p > 1000 ? 1000 : p; }
+        }
+        av_packet_unref(pkt);
+    }
+    if (has_pending) {
+        int64_t e = pend_end > pend_start ? pend_end : pend_start + 4000;
+        if (cb) emit_bitmap(&pending, pend_start, e, cb, opaque);
+        avsubtitle_free(&pending);
+    }
+    av_packet_free(&pkt);
+    if (progress) *progress = 1000;
+end:
+    avcodec_free_context(&dec);
+    avformat_close_input(&ic);
+    return ret;
+}

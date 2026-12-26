@@ -57,3 +57,9 @@ int cr_tracks(const char *url, const char *headers, const char *user_agent, cr_t
 
 // Extrait la piste de sous-titres `index` en SRT (texte : SubRip, ASS/SSA convertis). Écrit par `cb`. 0 : ok.
 int cr_extract_srt(const char *url, int index, cr_write_cb cb, void *opaque, volatile int *cancel, char *err, int errlen);
+
+// Sous-titres en image (PGS, VobSub, DVB) : chaque image décodée, en niveaux de gris (texte sombre sur fond blanc,
+// prête pour la reconnaissance de texte), avec ses temps. `progress` : 0…1000 (position dans le fichier). 0 : ok.
+typedef int (*cr_bitmap_cb)(void *opaque, int64_t start_ms, int64_t end_ms, int width, int height, const uint8_t *gray);
+int cr_extract_bitmaps(const char *url, int index, cr_bitmap_cb cb, void *opaque, volatile int *progress,
+                       volatile int *cancel, char *err, int errlen);
