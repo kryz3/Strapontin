@@ -304,8 +304,10 @@ struct CastRemoteView: View {
                     if !subs.isEmpty {
                         Section("Dans la vidéo") {
                             ForEach(subs) { t in
-                                Button(t.label + (t.isText ? "" : " (image : pas envoyable)")) { Task { await session.setSubtitles(.embedded(t.index)) } }
-                                    .disabled(!t.isText)
+                                // en image (Blu-ray, DVD) : le Mac les lit et les change en texte (une fois, gardé ensuite)
+                                Button(t.label + (t.isText ? "" : " — lus et changés en texte par le Mac")) {
+                                    Task { await session.setSubtitles(.embedded(t.index)) }
+                                }
                             }
                         }
                     }
@@ -332,7 +334,14 @@ struct CastRemoteView: View {
                     }
                 }
             }
-            if let why = session.subtitlesUnavailable {
+            if let w = session.subtitleWork {
+                HStack(spacing: 8) {
+                    ProgressView(value: w).frame(width: 120)
+                    Text("Lecture des sous-titres en image… \(Int(w * 100)) %").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Text("Une fois prêts, la télé les reçoit et la vidéo reprend au même endroit. Plus rapide : « Chercher en ligne… ».")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if let why = session.subtitlesUnavailable {
                 Text("Sous-titres indisponibles : \(why).").font(.system(size: 11)).foregroundStyle(.secondary)
             } else if session.subtitleChoice != .none {
                 Text("La télé les reçoit avec la vidéo, qui reprend au même endroit à chaque changement.")

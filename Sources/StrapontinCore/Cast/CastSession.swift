@@ -39,6 +39,8 @@ public final class CastSession: ObservableObject {
     @Published public private(set) var subtitleChoice: SubtitleChoice = .none
     /// Décalage appliqué aux sous-titres envoyés (secondes, + = plus tard).
     @Published public private(set) var subtitleShift: Double = 0
+    /// Sous-titres en image en cours de conversion en texte (0…1), nil sinon.
+    @Published public private(set) var subtitleWork: Double?
     private var subtitleData: Data?
     /// Message passager (« Commande refusée par la télé : … ») : aucun bouton ne doit échouer en silence.
     @Published public private(set) var notice: String?
@@ -51,6 +53,14 @@ public final class CastSession: ObservableObject {
     private var captionsURL: URL?
     /// En conversion : la position de départ du flux en cours (la télé compte depuis 0).
     private var offset: Double = 0
+    /// Position demandée au dernier envoi : tant que la télé charge (position lue à 0), c'est là qu'on en est vraiment.
+    private var lastSendStart: Double = 0
+    /// Où reprendre lors d'un renvoi (sous-titres, piste son, nouvelle adresse) : la position lue, ou celle demandée si
+    /// la télé n'a pas encore démarré (26/12 : piste son changée pendant le chargement → film reparti de zéro).
+    private var resumePoint: Double {
+        if media?.isLive == true { return 0 }
+        return sawPlaying ? position : max(position, pendingSeek ?? lastSendStart)
+    }
     private var poll: Task<Void, Never>?
     private var failures = 0
     private var startedAt = Date()
@@ -246,6 +256,7 @@ public final class CastSession: ObservableObject {
         }
         fetched = false
         lastTraffic = nil
+        lastSendStart = start
         phase = .preparing("Envoi à \(device.name)…")
         let url: URL
         let name = Self.fileName(media.title, plan: plan)
@@ -612,7 +623,22 @@ public final class CastSession: ObservableObject {
         case .downloaded: srt = data
         case .embedded(let i):
             guard let pipeline else { return }
-            do { srt = try await pipeline.subtitleSRT(media.source, index: i) } catch {
+            let track = tracks.first { $0.index == i }
+            do {
+                if let track, !track.isText {
+                    // image (PGS des Blu-ray, VobSub) : changée en texte sur le Mac, puis envoyée
+                    subtitleWork = 0
+                    note("sous-titres en image (piste \(i), \(track.codec)) : conversion en texte")
+                    srt = try await pipeline.imageSubtitleSRT(media.source, index: i, language: track.language) { [weak self] p in
+                        Task { @MainActor in if self?.subtitleWork != nil { self?.subtitleWork = p } }
+                    }
+                    subtitleWork = nil
+                    guard self.media?.source == media.source else { return }   // autre vidéo entre-temps
+                } else {
+                    srt = try await pipeline.subtitleSRT(media.source, index: i)
+                }
+            } catch {
+                subtitleWork = nil
                 note("sous-titres de la piste \(i) impossibles : \(error.localizedDescription)")
                 say("Sous-titres impossibles à envoyer : \(error.localizedDescription)"); return
             }
@@ -639,7 +665,7 @@ public final class CastSession: ObservableObject {
         }
         note("sous-titres : \(subtitleData == nil ? "aucun" : "envoyés")\(subtitleShift == 0 ? "" : String(format: ", décalés de %+.1f s", subtitleShift))")
         // la télé lit les sous-titres annoncés avec la vidéo : on la lui redonne, à la même position
-        await send(at: media?.isLive == true ? 0 : position)
+        await send(at: resumePoint)
     }
 
     /// Piste son : la télé ne sait pas changer de piste par DLNA ; le Mac lui envoie la vidéo avec la piste choisie.
@@ -657,7 +683,7 @@ public final class CastSession: ObservableObject {
         self.plan = CastPlan(route: .convert(audio: audio, video: video), mime: "video/mpeg", byteSeek: false, seekable: true,
                              reason: "son : \(track?.label ?? "piste \(index)")")
         note("piste son choisie : \(track?.label ?? "\(index)")")
-        await send(at: position)
+        await send(at: resumePoint)
     }
 
     private var volumeTask: Task<Void, Never>?
@@ -709,7 +735,7 @@ public final class CastSession: ObservableObject {
         servedFrom = now
         server.hostAddress = now ?? "127.0.0.1"
         guard now != nil else { phase = .reconnecting; return }
-        await send(at: media?.isLive == true ? 0 : position)
+        await send(at: resumePoint)
     }
 
     public func stop() async {
@@ -720,11 +746,17 @@ public final class CastSession: ObservableObject {
     }
 
     private func teardown(keepDevice: Bool) async {
-        retiring = []
+        // même télé (épisode suivant, avance recoupée, « Réessayer ») : la vidéo d'avant reste servie jusqu'à ce que la
+        // télé la lâche. Un ordre « Stop » perdu, ou un envoi encore en route, la laissait sinon charger une adresse déjà
+        // retirée (404 en plein chargement : vu par les séances automatiques en intégration, 24/12). Un flux en direct
+        // est retiré tout de suite (une seule connexion chez le fournisseur).
+        var keep: [URL] = []
+        if keepDevice, media?.isLive != true { keep = retiring.map(\.url) + [published].compactMap { $0 } }
+        retiring = keep.map { ($0, Date()) }
         poll?.cancel()
         poll = nil
         seekTask?.cancel()
-        server.unpublishAll()
+        server.unpublishAll(except: keep)
         published = nil
         captionsURL = nil
         plan = nil
