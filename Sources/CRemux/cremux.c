@@ -120,7 +120,7 @@ static void audio_free(audio_tr *t) {
     av_frame_free(&t->frame);
 }
 
-static int audio_setup(audio_tr *t, AVStream *in, int mode, AVStream *out, char *err, int errlen) {
+static int audio_setup(audio_tr *t, AVStream *in, int mode, AVStream *out, int global, char *err, int errlen) {
     const AVCodec *dc = avcodec_find_decoder(in->codecpar->codec_id);
     const AVCodec *ec = avcodec_find_encoder(mode == CR_AUDIO_AAC ? AV_CODEC_ID_AAC : AV_CODEC_ID_AC3);
     if (!dc || !ec) { say(err, errlen, "%s", "convertisseur de son indisponible"); return -1; }
@@ -138,6 +138,7 @@ static int audio_setup(audio_tr *t, AVStream *in, int mode, AVStream *out, char 
     t->enc->sample_fmt = AV_SAMPLE_FMT_FLTP;
     t->enc->bit_rate = mode == CR_AUDIO_AAC ? 192000 : (ch > 2 ? 640000 : 256000);
     t->enc->time_base = (AVRational){1, t->enc->sample_rate};
+    if (global) t->enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;   // MP4 : configuration dans l'en-tête, pas dans chaque trame
     if (avcodec_open2(t->enc, ec, NULL) < 0) { say(err, errlen, "%s", "convertisseur de son refusé"); return -1; }
     if (swr_alloc_set_opts2(&t->swr, &t->enc->ch_layout, t->enc->sample_fmt, t->enc->sample_rate,
                             &t->dec->ch_layout, t->dec->sample_fmt, t->dec->sample_rate, 0, NULL) < 0
@@ -229,7 +230,7 @@ static void video_free(video_tr *t) {
     av_frame_free(&t->conv);
 }
 
-static int video_setup(video_tr *t, AVStream *in, AVStream *out, char *err, int errlen) {
+static int video_setup(video_tr *t, AVStream *in, AVStream *out, int global, char *err, int errlen) {
     const AVCodec *dc = avcodec_find_decoder(in->codecpar->codec_id);
     const AVCodec *ec = avcodec_find_encoder_by_name("h264_videotoolbox");
     if (!dc || !ec) { say(err, errlen, "%s", "réencodeur vidéo indisponible"); return -1; }
@@ -253,6 +254,7 @@ static int video_setup(video_tr *t, AVStream *in, AVStream *out, char *err, int 
     t->enc->bit_rate = rate < 2000000 ? 2000000 : rate;
     t->enc->gop_size = (int)(fps * 2);
     t->enc->max_b_frames = 0;
+    if (global) t->enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     AVDictionary *eo = NULL;
     av_dict_set(&eo, "realtime", "1", 0);
     av_dict_set(&eo, "allow_sw", "1", 0);
@@ -339,7 +341,7 @@ int cr_remux(const cr_options *o, cr_write_cb cb, void *opaque, volatile int *ca
     if (vin >= 0) {
         vout = avformat_new_stream(oc, NULL);
         if (o->video_mode == 1) {
-            if (video_setup(&vt, ic->streams[vin], vout, err, errlen) < 0) { ret = -1; goto end; }
+            if (video_setup(&vt, ic->streams[vin], vout, 0, err, errlen) < 0) { ret = -1; goto end; }
             vtranscode = 1;
         } else {
             avcodec_parameters_copy(vout->codecpar, ic->streams[vin]->codecpar);
@@ -351,7 +353,7 @@ int cr_remux(const cr_options *o, cr_write_cb cb, void *opaque, volatile int *ca
     if (ain >= 0) {
         aout = avformat_new_stream(oc, NULL);
         if (o->audio_mode == CR_AUDIO_AC3 || o->audio_mode == CR_AUDIO_AAC) {
-            if (audio_setup(&at, ic->streams[ain], o->audio_mode, aout, err, errlen) < 0) { ret = -1; goto end; }
+            if (audio_setup(&at, ic->streams[ain], o->audio_mode, aout, 0, err, errlen) < 0) { ret = -1; goto end; }
             transcode = 1;
         } else {
             avcodec_parameters_copy(aout->codecpar, ic->streams[ain]->codecpar);
@@ -641,4 +643,186 @@ end:
     avcodec_free_context(&dec);
     avformat_close_input(&ic);
     return ret;
+}
+
+// MARK: app web (HLS fMP4)
+
+int cr_hls(const cr_options *o, const char *dir, double segment_seconds, cr_pace_cb pace, void *opaque,
+           volatile int *cancel, char *err, int errlen) {
+    AVFormatContext *ic = NULL, *oc = NULL;
+    audio_tr at = {0};
+    video_tr vt = {0};
+    int vtranscode = 0, transcode = 0, header = 0;
+    int ret = 0;
+    AVPacket *pkt = NULL;
+    int r = open_input(&ic, o->url, o->headers, o->user_agent, o->live, cancel, err, errlen);
+    if (r < 0) return r;
+
+    int vin = av_find_best_stream(ic, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+    int ain = o->audio_mode == CR_AUDIO_NONE ? -1 : pick_audio(ic, o->audio_index);
+    if (vin < 0 && ain < 0) { say(err, errlen, "%s", "ni image ni son dans ce contenu"); ret = -1; goto end; }
+
+    if (o->start > 0 && !o->live) {
+        int64_t ts = (int64_t)(o->start * AV_TIME_BASE);
+        if (ic->start_time != AV_NOPTS_VALUE) ts += ic->start_time;
+        avformat_seek_file(ic, -1, INT64_MIN, ts, ts, 0);   // à l'image clé qui précède
+    }
+
+    char playlist[1024], segments[1024];
+    snprintf(playlist, sizeof playlist, "%s/index.m3u8", dir);
+    snprintf(segments, sizeof segments, "%s/s%%05d.m4s", dir);
+    avformat_alloc_output_context2(&oc, NULL, "hls", playlist);
+    if (!oc) { say(err, errlen, "%s", "découpe HLS indisponible"); ret = -1; goto end; }
+    oc->interrupt_callback.callback = interrupted;
+    oc->interrupt_callback.opaque = (void *)cancel;
+
+    AVStream *vout = NULL, *aout = NULL;
+    if (vin >= 0) {
+        vout = avformat_new_stream(oc, NULL);
+        if (o->video_mode == 1) {
+            if (video_setup(&vt, ic->streams[vin], vout, 1, err, errlen) < 0) { ret = -1; goto end; }
+            vtranscode = 1;
+        } else {
+            avcodec_parameters_copy(vout->codecpar, ic->streams[vin]->codecpar);
+            // Safari ne lit le HEVC en fMP4 que sous l'étiquette hvc1 (paramètres dans l'en-tête)
+            vout->codecpar->codec_tag = vout->codecpar->codec_id == AV_CODEC_ID_HEVC ? MKTAG('h', 'v', 'c', '1') : 0;
+            vout->time_base = ic->streams[vin]->time_base;
+        }
+    }
+    if (ain >= 0) {
+        aout = avformat_new_stream(oc, NULL);
+        if (o->audio_mode == CR_AUDIO_AC3 || o->audio_mode == CR_AUDIO_AAC) {
+            if (audio_setup(&at, ic->streams[ain], o->audio_mode, aout, 1, err, errlen) < 0) { ret = -1; goto end; }
+            transcode = 1;
+        } else {
+            avcodec_parameters_copy(aout->codecpar, ic->streams[ain]->codecpar);
+            aout->codecpar->codec_tag = 0;
+            aout->time_base = ic->streams[ain]->time_base;
+        }
+    }
+
+    AVDictionary *mopt = NULL;
+    char seg[32];
+    snprintf(seg, sizeof seg, "%g", segment_seconds > 0 ? segment_seconds : 4);
+    av_dict_set(&mopt, "hls_time", seg, 0);
+    av_dict_set(&mopt, "hls_segment_type", "fmp4", 0);
+    av_dict_set(&mopt, "hls_segment_filename", segments, 0);
+    av_dict_set(&mopt, "hls_fmp4_init_filename", "init.mp4", 0);
+    if (!o->live) av_dict_set(&mopt, "hls_playlist_type", "event", 0);
+    av_dict_set(&mopt, "hls_list_size", "0", 0);
+    av_dict_set(&mopt, "hls_flags", "independent_segments+temp_file", 0);
+    if ((r = avformat_write_header(oc, &mopt)) < 0) {
+        av_dict_free(&mopt);
+        char e[128]; av_strerror(r, e, sizeof e);
+        say(err, errlen, "découpe refusée pour ce format (%s)", e);
+        ret = r; goto end;
+    }
+    av_dict_free(&mopt);
+    header = 1;
+
+    // Le temps 0 de la découpe = l'image clé de départ. Après une avance dans un MKV à images B, les premiers paquets
+    // n'ont pas de temps de décodage (dts) et quelques images « de tête » renvoient au groupe précédent : on les retire,
+    // on estime le dts manquant et on le garde croissant, sinon le MP4 refuse le paquet.
+    int64_t shift = AV_NOPTS_VALUE, key_pts = AV_NOPTS_VALUE, last_dts = AV_NOPTS_VALUE;
+    double origin = 0;
+    int64_t base = ic->start_time != AV_NOPTS_VALUE ? ic->start_time : 0;
+    AVStream *vs = vin >= 0 ? ic->streams[vin] : NULL;
+    int64_t frame = 1;
+    if (vs) {
+        AVRational fr = vs->avg_frame_rate.num > 0 ? vs->avg_frame_rate : (AVRational){25, 1};
+        frame = av_rescale_q(1, av_inv_q(fr), vs->time_base);
+        if (frame < 1) frame = 1;
+    }
+    int delay = vs ? vs->codecpar->video_delay : 0;
+    if (delay < 2) delay = 2;
+    pkt = av_packet_alloc();
+    while (!(cancel && *cancel)) {
+        r = av_read_frame(ic, pkt);
+        if (r == AVERROR_EOF) break;
+        if (r == AVERROR(EAGAIN)) continue;
+        if (r < 0) {
+            char e[128]; av_strerror(r, e, sizeof e);
+            say(err, errlen, "lecture interrompue (%s)", e);
+            ret = r; break;
+        }
+        int si = pkt->stream_index;
+        if (si != vin && si != ain) { av_packet_unref(pkt); continue; }
+        AVStream *in = ic->streams[si];
+        if (shift == AV_NOPTS_VALUE) {
+            if (vs) {
+                // on attend l'image clé
+                if (si != vin || !(pkt->flags & AV_PKT_FLAG_KEY) || pkt->pts == AV_NOPTS_VALUE) { av_packet_unref(pkt); continue; }
+                key_pts = pkt->pts;
+                if (pkt->dts == AV_NOPTS_VALUE || pkt->dts > pkt->pts) pkt->dts = pkt->pts - delay * frame;
+                shift = av_rescale_q(pkt->dts, in->time_base, AV_TIME_BASE_Q);
+            } else {
+                int64_t t0 = pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts;
+                if (t0 == AV_NOPTS_VALUE) { av_packet_unref(pkt); continue; }
+                shift = av_rescale_q(t0, in->time_base, AV_TIME_BASE_Q);
+            }
+            origin = (double)(shift - base) / AV_TIME_BASE;
+            if (origin < 0) origin = 0;
+        }
+        int64_t off = av_rescale_q(shift, AV_TIME_BASE_Q, in->time_base);
+        if (si == vin) {
+            // images de tête (avant l'image clé de départ) : indécodables
+            if (pkt->pts != AV_NOPTS_VALUE && pkt->pts < key_pts) { av_packet_unref(pkt); continue; }
+            if (pkt->dts == AV_NOPTS_VALUE) pkt->dts = last_dts == AV_NOPTS_VALUE ? pkt->pts - delay * frame : last_dts + 1;
+            if (last_dts != AV_NOPTS_VALUE && pkt->dts <= last_dts) pkt->dts = last_dts + 1;
+            if (pkt->pts != AV_NOPTS_VALUE && pkt->dts > pkt->pts) pkt->pts = pkt->dts;
+            last_dts = pkt->dts;
+        } else {
+            // son d'avant l'image de départ
+            int64_t t = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+            if (t == AV_NOPTS_VALUE || t < off) { av_packet_unref(pkt); continue; }
+        }
+        double written = -1;
+        // le rythme suit l'image (ou le son, s'il n'y a pas d'image)
+        if (si == vin || vin < 0) {
+            int64_t t = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+            if (t != AV_NOPTS_VALUE) written = (double)(av_rescale_q(t, in->time_base, AV_TIME_BASE_Q) - shift) / AV_TIME_BASE;
+        }
+        if (si == ain && transcode) {
+            if (audio_feed(&at, pkt, in, shift) < 0 || audio_drain(&at, oc, aout, 0) < 0) {
+                say(err, errlen, "%s", "conversion du son interrompue");
+                ret = -1; av_packet_unref(pkt); break;
+            }
+            av_packet_unref(pkt);
+            if (written >= 0 && pace && pace(opaque, origin, written) < 0) break;
+            continue;
+        }
+        if (si == vin && vtranscode) {
+            if (video_feed(&vt, pkt, off, oc, vout) < 0) {
+                say(err, errlen, "%s", "réencodage de l'image interrompu");
+                ret = -1; av_packet_unref(pkt); break;
+            }
+            av_packet_unref(pkt);
+        } else {
+            AVStream *out = si == vin ? vout : aout;
+            if (pkt->pts != AV_NOPTS_VALUE) pkt->pts -= off;
+            if (pkt->dts != AV_NOPTS_VALUE) pkt->dts -= off;
+            av_packet_rescale_ts(pkt, in->time_base, out->time_base);
+            pkt->stream_index = out->index;
+            pkt->pos = -1;
+            r = av_interleaved_write_frame(oc, pkt);
+            if (r < 0) {
+                char e[128]; av_strerror(r, e, sizeof e); say(err, errlen, "écriture impossible (%s)", e);
+                ret = r; break;
+            }
+        }
+        if (written >= 0 && pace && pace(opaque, origin, written) < 0) break;
+    }
+    if (ret == 0 && !(cancel && *cancel)) {
+        if (transcode) audio_drain(&at, oc, aout, 1);
+        if (vtranscode) { avcodec_send_frame(vt.enc, NULL); video_write(&vt, oc, vout); }
+    }
+
+end:
+    av_packet_free(&pkt);
+    if (header) av_write_trailer(oc);
+    audio_free(&at);
+    video_free(&vt);
+    if (oc) avformat_free_context(oc);
+    avformat_close_input(&ic);
+    return (cancel && *cancel) ? 0 : ret;
 }

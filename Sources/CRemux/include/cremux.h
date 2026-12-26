@@ -63,3 +63,12 @@ int cr_extract_srt(const char *url, int index, cr_write_cb cb, void *opaque, vol
 typedef int (*cr_bitmap_cb)(void *opaque, int64_t start_ms, int64_t end_ms, int width, int height, const uint8_t *gray);
 int cr_extract_bitmaps(const char *url, int index, cr_bitmap_cb cb, void *opaque, volatile int *progress,
                        volatile int *cancel, char *err, int errlen);
+
+// App web : la vidéo découpée en HLS (fMP4, segments de ~4 s) dans le dossier `dir` (index.m3u8, init.mp4, s00000.m4s…),
+// pour le lecteur d'un navigateur (Safari lit le HEVC seulement en fMP4 étiqueté hvc1). Image recopiée ou réencodée
+// (`video_mode`), son recopié ou converti (`audio_mode`). Les temps partent de 0 au début de la découpe.
+// `pace` est appelé après chaque paquet d'image écrit : `origin` = position dans le fichier du temps 0 de la découpe,
+// `written` = secondes déjà découpées. Il peut bloquer (pour ne pas courir trop loin devant le lecteur) ; < 0 : arrêt.
+typedef int (*cr_pace_cb)(void *opaque, double origin, double written);
+int cr_hls(const cr_options *o, const char *dir, double segment_seconds, cr_pace_cb pace, void *opaque,
+           volatile int *cancel, char *err, int errlen);

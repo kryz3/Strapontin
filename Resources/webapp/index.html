@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Strapontin</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Strapontin">
+<meta name="theme-color" content="#0E0A0B">
+<link rel="stylesheet" href="/app/app.css">
+</head>
+<body>
+<header id="top">
+  <nav class="pill" id="nav">
+    <a href="#/" data-tab="home">Accueil</a>
+    <a href="#/films" data-tab="films">Films</a>
+    <a href="#/series" data-tab="series">Séries</a>
+    <a href="#/remote" data-tab="remote" class="remote-tab">Télécommande<span class="dot" id="nowdot" hidden></span></a>
+  </nav>
+</header>
+<main id="view"><div class="loading">Chargement…</div></main>
+
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-back" data-close></div>
+  <div class="sheet-card glass" role="dialog" aria-modal="true">
+    <div class="sheet-title" id="sheet-title"></div>
+    <div id="sheet-body"></div>
+    <button class="btn alt wide" data-close>Annuler</button>
+  </div>
+</div>
+
+<div id="player" class="player" hidden>
+  <video id="video" playsinline webkit-playsinline preload="auto"></video>
+  <div class="p-top">
+    <button class="icon" id="p-close" aria-label="Fermer">✕</button>
+    <div class="p-titles"><div class="p-title" id="p-title"></div><div class="p-sub" id="p-sub"></div></div>
+    <button class="icon" id="p-tracks" aria-label="Audio et sous-titres">💬</button>
+    <button class="icon" id="p-full" aria-label="Plein écran">⛶</button>
+  </div>
+  <div class="p-center">
+    <button class="icon big" id="p-back" aria-label="Reculer de 10 secondes">↺<small>10</small></button>
+    <button class="icon huge" id="p-play" aria-label="Lecture">▶</button>
+    <button class="icon big" id="p-fwd" aria-label="Avancer de 30 secondes">↻<small>30</small></button>
+  </div>
+  <div class="p-bottom">
+    <div class="p-note" id="p-note" hidden></div>
+    <div class="p-time"><span id="p-pos">0:00</span><input type="range" id="p-seek" min="0" max="1000" value="0" step="1" aria-label="Position"><span id="p-dur">0:00</span></div>
+    <div class="p-actions"><button class="btn alt small" id="p-next" hidden>Épisode suivant ›</button></div>
+  </div>
+  <div class="p-wait" id="p-wait" hidden><div class="spinner"></div><div id="p-wait-text">Le Mac prépare la vidéo…</div></div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<script src="/app/app.js"></script>
+</body>
+</html>

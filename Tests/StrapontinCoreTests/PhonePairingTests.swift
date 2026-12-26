@@ -90,3 +90,29 @@ final class PhonePairingAttemptsTests: XCTestCase {
         XCTAssertEqual(p.redeem(c, name: "x"), .failure(.unknown), "après 5 codes faux, l'ancien code ne vaut plus rien")
     }
 }
+
+final class WebAppSiteTests: XCTestCase {
+    func testWebVTTFromCues() {
+        let vtt = WebVTT.write([SubtitleCue(start: 1, end: 3723.5, text: "Bonjour\n\nà toi --> là")])
+        XCTAssertEqual(vtt, "WEBVTT\n\n00:00:01.000 --> 01:02:03.500\nBonjour\nà toi -> là\n\n")
+    }
+
+    func testAPIOnlyForPairedDevicesAndCommandsNeedHeader() throws {
+        let pairing = PhonePairing(storeURL: nil)
+        let site = PhoneSite(pairing: pairing, essaiMedia: nil, icon: nil, macName: "Mac")
+        site.api = { _ in .json("{\"ok\":true}") }
+        func get(_ path: String, _ extra: String = "") -> PhoneServer.Response {
+            site.handle(PhoneServer.parse(head: "GET \(path) HTTP/1.1\r\nUser-Agent: x" + extra, remoteHost: "192.168.0.20")!)
+        }
+        guard case .data(let s1, _, _, _) = get("/api/home") else { return XCTFail() }
+        XCTAssertEqual(s1, 401)
+        guard case .success(let token) = pairing.redeem(pairing.currentCode().value, name: "x") else { return XCTFail() }
+        let cookie = "\r\nCookie: \(PhonePairing.cookieName)=\(token)"
+        guard case .data(let s2, _, _, _) = get("/api/home", cookie) else { return XCTFail() }
+        XCTAssertEqual(s2, 200)
+        guard case .data(let s3, _, _, _) = get("/api/mac?do=pause", cookie) else { return XCTFail() }
+        XCTAssertEqual(s3, 403, "une commande sans l'en-tête de l'app est refusée")
+        guard case .data(let s4, _, _, _) = get("/api/mac?do=pause", cookie + "\r\nX-Strapontin: 1") else { return XCTFail() }
+        XCTAssertEqual(s4, 200)
+    }
+}

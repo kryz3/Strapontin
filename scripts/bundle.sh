@@ -85,6 +85,9 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
 # petites vidéos d'essai pour l'iPhone (Réglages › iPhone) : HLS HEVC, HLS H.264 + AC3 5.1 + WebVTT, MP4
 cp -R Resources/phone-essai "$APP/Contents/Resources/phone-essai"
+# app web (pages, hls.js pour les navigateurs sans HLS natif) ; la police des titres vient de Resources/Fonts
+cp -R Resources/webapp "$APP/Contents/Resources/webapp"
+cp Resources/Fonts/Fraunces-Italic.ttf "$APP/Contents/Resources/webapp/"
 
 # libmpv + ffmpeg, libplacebo… copiés dans l'app : pas besoin de Homebrew pour la lancer
 BREW="$(brew --prefix)"

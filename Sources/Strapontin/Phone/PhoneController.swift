@@ -24,6 +24,7 @@ final class PhoneController: ObservableObject {
     private(set) var ipAddress: String?
     private let pairing: PhonePairing
     private var server: PhoneServer?
+    private var api: WebAppAPI?
     private var refresh: Timer?
     private let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Strapontin/iphone.log")
 
@@ -53,6 +54,11 @@ final class PhoneController: ObservableObject {
         let site = PhoneSite(pairing: pairing, essaiMedia: Self.essaiMediaDir(), icon: Self.iconPNG(), macName: Host.current().localizedName ?? "Mac")
         site.onReport = { [weak self] r in Task { @MainActor in self?.add(r) } }
         site.onPaired = { [weak self] in Task { @MainActor in self?.phones = self?.pairing.phones ?? []; self?.renewCode() } }
+        let api = WebAppAPI()
+        api.log = { line in Task { @MainActor in PhoneController.shared.log(line) } }
+        site.webApp = Self.webAppDir()
+        site.api = { req in api.handle(req) }
+        self.api = api
         let s = PhoneServer { req in site.handle(req) }
         s.onFailure = { [weak self] why in Task { @MainActor in self?.fail("Le serveur pour l'iPhone s'est arrêté : \(why)") } }
         do {
@@ -75,6 +81,7 @@ final class PhoneController: ObservableObject {
     func stop() {
         refresh?.invalidate(); refresh = nil
         server?.stop(); server = nil
+        api?.stopAll(); api = nil
         running = false
         code = nil; qrNamed = nil; qrIP = nil
         log("serveur arrêté")
@@ -90,6 +97,7 @@ final class PhoneController: ObservableObject {
 
     private func fail(_ why: String) {
         server?.stop(); server = nil
+        api?.stopAll(); api = nil
         running = false
         problem = why
         log("problème : \(why)")
@@ -132,6 +140,13 @@ final class PhoneController: ObservableObject {
     static func localHostName() -> String {
         if let n = SCDynamicStoreCopyLocalHostName(nil) as String?, !n.isEmpty { return n + ".local" }
         return ProcessInfo.processInfo.hostName
+    }
+
+    /// Les pages de l'app web (Resources/webapp).
+    static func webAppDir() -> URL? {
+        if let u = Bundle.main.url(forResource: "webapp", withExtension: nil) { return u }
+        let dev = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Resources/webapp")
+        return FileManager.default.fileExists(atPath: dev.path) ? dev : nil
     }
 
     static func essaiMediaDir() -> URL? {

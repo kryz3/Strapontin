@@ -25,6 +25,11 @@ public final class PhoneSite: @unchecked Sendable {
     public var onReport: (@Sendable (PhoneReport) -> Void)?
     /// Appelé quand un iPhone vient d'être relié (pour rafraîchir la liste et changer le QR).
     public var onPaired: (@Sendable () -> Void)?
+    /// Les pages de l'app web (Resources/webapp : index.html, app.js…). Sans elles, /app montre la page d'essai.
+    public var webApp: URL?
+    /// L'API de l'app (bibliothèque, lecture, télécommande), fournie par l'app Mac : appelée seulement pour un appareil
+    /// relié. `nil` : chemin inconnu.
+    public var api: (@Sendable (PhoneServer.Request) -> PhoneServer.Response?)?
 
     private let lock = NSLock()
     private var seenMedia: Set<String> = []
@@ -42,6 +47,12 @@ public final class PhoneSite: @unchecked Sendable {
         case "/pair":
             return pair(req)
         case "/", "/app":
+            guard phone != nil else { return .html(Self.page(title: "Strapontin", body: Self.notPaired)) }
+            if let index = webApp?.appendingPathComponent("index.html"), FileManager.default.fileExists(atPath: index.path) {
+                return .file(index, mime: "text/html; charset=utf-8")
+            }
+            return .html(Self.page(title: "Strapontin", body: Self.app(macName: macName, essai: essaiMedia != nil)))
+        case "/essai":
             return .html(Self.page(title: "Strapontin", body: phone == nil ? Self.notPaired : Self.app(macName: macName, essai: essaiMedia != nil)))
         case "/bienvenue":
             return .html(Self.page(title: "Strapontin", body: Self.welcome(macName: macName)))
@@ -54,8 +65,31 @@ public final class PhoneSite: @unchecked Sendable {
             return report(req, paired: phone != nil)
         default:
             if req.path.hasPrefix("/essai/") { return essai(req, paired: phone != nil) }
-            return .notFound
+            if req.path.hasPrefix("/app/") { return phone == nil ? .notFound : appFile(req.path) }
+            guard phone != nil else {
+                return .data(status: 401, mime: "application/json", body: Data(#"{"error":"Cet appareil n'est plus relié au Mac."}"#.utf8))
+            }
+            // Une commande (lecture, télécommande) doit venir de l'app elle-même : l'en-tête X-Strapontin oblige le
+            // navigateur à demander la permission (refusée) si une autre page tente de l'envoyer.
+            if req.path.hasPrefix("/api/"), Self.isCommand(req.path), req.header("x-strapontin") == nil {
+                return .data(status: 403, mime: "application/json", body: Data(#"{"error":"Commande refusée."}"#.utf8))
+            }
+            return api?(req) ?? .notFound
         }
+    }
+
+    /// Les chemins d'API qui changent quelque chose (le reste ne fait que lire).
+    static func isCommand(_ path: String) -> Bool {
+        ["/api/play", "/api/mac", "/api/tv", "/api/progress", "/api/watched"].contains(path)
+    }
+
+    private func appFile(_ path: String) -> PhoneServer.Response {
+        guard let dir = webApp else { return .notFound }
+        let rel = String(path.dropFirst("/app/".count))
+        guard !rel.isEmpty, !rel.contains(".."), !rel.hasPrefix("/") else { return .notFound }
+        let url = dir.appendingPathComponent(rel)
+        guard FileManager.default.fileExists(atPath: url.path) else { return .notFound }
+        return .file(url, mime: Self.mime(rel))
     }
 
     private func pair(_ req: PhoneServer.Request) -> PhoneServer.Response {
@@ -106,6 +140,14 @@ public final class PhoneSite: @unchecked Sendable {
         case "m3u8": return "application/vnd.apple.mpegurl"
         case "m4s", "mp4": return "video/mp4"
         case "vtt": return "text/vtt; charset=utf-8"
+        case "html": return "text/html; charset=utf-8"
+        case "js": return "text/javascript; charset=utf-8"
+        case "css": return "text/css; charset=utf-8"
+        case "svg": return "image/svg+xml"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "woff2": return "font/woff2"
+        case "ttf": return "font/ttf"
         default: return "application/octet-stream"
         }
     }
