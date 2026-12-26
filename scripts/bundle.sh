@@ -80,6 +80,9 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
+# petites vidéos d'essai pour l'iPhone (Réglages › iPhone) : HLS HEVC, HLS H.264 + AC3 5.1 + WebVTT, MP4
+cp -R Resources/phone-essai "$APP/Contents/Resources/phone-essai"
+
 # libmpv + ffmpeg, libplacebo… copiés dans l'app : pas besoin de Homebrew pour la lancer
 BREW="$(brew --prefix)"
 # (Sparkle, chargé par @rpath, est ignoré : il est déjà copié en entier ci-dessus)
