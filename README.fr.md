@@ -72,6 +72,10 @@ Les fiches (affiches, résumés, distribution, épisodes) viennent de [TMDb](htt
 - Films et séries du fournisseur : « Regarder en streaming » sur la fiche TMDb du titre, choix de la version (VF,
   VOSTFR, 4K…).
 
+**App web** (facultatif)
+- Ouvre Strapontin sur un iPhone, un iPad ou un autre ordinateur de la maison, dans le navigateur : appairage par
+  QR code ou code à 6 chiffres, bibliothèque et fiches, lecture sur l'appareil, télécommande du Mac et de la télé.
+
 **Lecture**
 - libmpv, décodage matériel VideoToolbox quand il est fiable (`auto-safe`), sinon logiciel : c'est l'image du
   fichier. Rendu `gpu-next` (Vulkan / MoltenVK), profil `high-quality`, mise à l'échelle `ewa_lanczossharp`.

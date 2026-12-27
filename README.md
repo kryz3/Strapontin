@@ -74,6 +74,10 @@ Metadata (posters, synopses, cast, episodes) comes from [TMDb](https://www.themo
 - The provider's films and series: "Watch by streaming" on the title's TMDb page, with a choice of version
   (French dub, French subtitles, 4K…).
 
+**Web app** (optional)
+- Opens Strapontin on an iPhone, an iPad or another computer at home, in the browser: pairing by QR code or a
+  6-digit code, library and details pages, playback on the device, remote for the Mac and the TV.
+
 **Playback**
 - libmpv, VideoToolbox hardware decoding when it is reliable (`auto-safe`), software otherwise: you see the
   file's own picture. `gpu-next` renderer (Vulkan / MoltenVK), `high-quality` profile, `ewa_lanczossharp`

@@ -5,6 +5,22 @@ La section d'une version sert de notes à sa release GitHub.
 
 ## [Non publié]
 
+## [0.1.9] - 2026-12-27
+
+- **App web** : Strapontin s'ouvre aussi sur un iPhone, un iPad ou un autre ordinateur de la maison, dans le
+  navigateur (Réglages › App web). Appairage par QR code ou code à 6 chiffres, sans compte. Bibliothèque et fiches,
+  lecture sur l'appareil (le Mac découpe la vidéo au rythme du lecteur, son converti si besoin, sous-titres),
+  télécommande du Mac et de la télé. Rien ne sort de la maison.
+- **Nouveau style « Loge »** : velours bordeaux, filets de laiton et verre. Cadre « À l'affiche » en Liquid Glass
+  clair sur macOS 26 ; lumière d'ambiance façon Apple TV derrière l'Accueil, les Films et les Séries (l'image en
+  vedette, floutée, colore la page) ; curseur de volume et boutons du lecteur plus lisibles.
+- **Pour toi** : un petit geste du pavé tactile suffit pour passer au programme suivant.
+- **Regarder sur la télé** : sous-titres en image (PGS, VobSub) changés en texte sur le Mac et envoyés à la télé ;
+  sous-titres en ligne proposés d'office quand la vidéo n'a que des sous-titres en image ; plus de lecture relancée
+  par erreur après un arrêt, une relance ou un changement de vidéo.
+- **Sources** : un site qui a changé de domaine n'est plus trompé par l'ancienne adresse (elle renvoyait vers
+  l'accueil du nouveau domaine, et les derniers ajouts passaient pour des résultats) : on passe aux adresses à jour.
+
 ## [0.1.8] - 2026-12-24
 
 - **Regarder sur la télé** (cast DLNA, testé sur des Samsung) : bouton télé dans le lecteur, sur les fiches, les
