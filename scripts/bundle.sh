@@ -43,6 +43,9 @@ rm -rf "$APP" build/AppIcon.iconset build/dmg build/Strapontin.dmg build/Strapon
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/Strapontin"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+# police des titres (Fraunces italique, licence OFL jointe)
+mkdir -p "$APP/Contents/Resources/Fonts"
+cp Resources/Fonts/Fraunces-Italic.ttf Resources/Fonts/Fraunces-OFL.txt "$APP/Contents/Resources/Fonts/"
 PLIST="$APP/Contents/Info.plist"
 pb() { /usr/libexec/PlistBuddy -c "$1" "$PLIST" >/dev/null; }
 [ -n "${STRAPONTIN_VERSION:-}" ] && pb "Set :CFBundleShortVersionString $STRAPONTIN_VERSION"
@@ -79,6 +82,12 @@ for s in 16 32 128 256 512; do
   sips -z $d $d Resources/AppIcon.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+
+# petites vidéos d'essai pour l'iPhone (Réglages › iPhone) : HLS HEVC, HLS H.264 + AC3 5.1 + WebVTT, MP4
+cp -R Resources/phone-essai "$APP/Contents/Resources/phone-essai"
+# app web (pages, hls.js pour les navigateurs sans HLS natif) ; la police des titres vient de Resources/Fonts
+cp -R Resources/webapp "$APP/Contents/Resources/webapp"
+cp Resources/Fonts/Fraunces-Italic.ttf "$APP/Contents/Resources/webapp/"
 
 # libmpv + ffmpeg, libplacebo… copiés dans l'app : pas besoin de Homebrew pour la lancer
 BREW="$(brew --prefix)"

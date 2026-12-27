@@ -121,6 +121,17 @@ public final class CastServer: @unchecked Sendable {
         tasks.forEach { $0.cancel() }
     }
 
+    /// Tout retirer sauf ces adresses (vidéos que la télé peut encore être en train de charger).
+    public func unpublishAll(except keep: [URL]) {
+        let keys = Set(keep.map(Self.key))
+        lock.lock()
+        let tasks = running.filter { !keys.contains($0.key) }.map(\.value)
+        running = running.filter { keys.contains($0.key) }
+        resources = resources.filter { keys.contains($0.key) }
+        lock.unlock()
+        tasks.forEach { $0.cancel() }
+    }
+
     /// La clé d'une ressource : son chemin tel qu'il circule (encodé). `URL.path` le décode (« É » au lieu de « %C3%89 ») :
     /// avec lui, un titre accentué n'était ni retiré ni compté (bug trouvé par les séances automatiques du 20/12).
     static func key(_ url: URL) -> String {

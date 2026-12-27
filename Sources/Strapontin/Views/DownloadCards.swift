@@ -261,7 +261,7 @@ struct DownloadPanel: View {
         if let e = downloads.entry(id: entryId), showFinished || !e.isDone {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(e.isDone ? "Téléchargé" : "Téléchargement").font(.system(size: 21, weight: .bold))
+                    Text(e.isDone ? "Téléchargé" : "Téléchargement").font(Theme.display(27))
                     if !e.isDone, only == nil { Text(e.statusLine).font(.system(size: 14, weight: .medium)).monospacedDigit().foregroundStyle(.secondary) }
                     Spacer()
                 }

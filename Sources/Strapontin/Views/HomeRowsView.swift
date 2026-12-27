@@ -231,7 +231,7 @@ struct GenreTiles: View {
     var body: some View {
         if !model.genreTiles.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Parcourir par genre").font(.system(size: 21, weight: .bold)).padding(.horizontal, Theme.margin)
+                Text("Parcourir par genre").font(Theme.display(27)).padding(.horizontal, Theme.margin)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 14) {
                         ForEach(model.genreTiles, id: \.id) { g in
@@ -316,7 +316,7 @@ struct GenrePage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text("\(kind == .movie ? "Films" : "Séries") · \(genreName)").font(.system(size: 30, weight: .bold))
+                Text("\(kind == .movie ? "Films" : "Séries") · \(genreName)").font(Theme.display(40))
                     .padding(.horizontal, Theme.margin)
                 filters.padding(.horizontal, Theme.margin)
                 if results.isEmpty && loading {

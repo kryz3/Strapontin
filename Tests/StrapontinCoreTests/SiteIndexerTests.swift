@@ -174,6 +174,29 @@ final class SiteIndexerTests: XCTestCase {
         // protégée sans autre adresse : voir SiteSourcesTests.testCloudflareIsPermanentAndSaidPlainly
     }
 
+    func testOldDomainRedirectingToTheHomePageIsSkipped() async throws {
+        // l'adresse des réglages renvoie vers l'accueil du nouveau domaine : ses derniers ajouts ne sont pas des
+        // résultats ; on passe à l'adresse de la définition, qui cherche vraiment
+        let s = SiteIndexer(definition: try SiteDefinition(yaml: Self.yaml), address: "https://ancien.test",
+                            protocolClasses: [StubSite.self])
+        StubSite.paths = []
+        let items = try await s.search("dune", categories: [], limit: 10, offset: 0)
+        XCTAssertFalse(items.isEmpty)
+        let active = await s.activeAddress
+        XCTAssertEqual(active, "site.test")
+        XCTAssertTrue(StubSite.paths.contains { $0.hasPrefix("/recherche/") })
+    }
+
+    func testRedirectDroppingThePathIsSeen() {
+        let asked = URL(string: "https://ancien.test/recherche/dune")!
+        XCTAssertNotNil(SiteIndexer.redirectDroppedPath(asked: asked, landed: URL(string: "https://neuf.test/")))
+        XCTAssertNil(SiteIndexer.redirectDroppedPath(asked: asked, landed: URL(string: "https://neuf.test/recherche/dune")))
+        XCTAssertNil(SiteIndexer.redirectDroppedPath(asked: asked, landed: asked))
+        XCTAssertNil(SiteIndexer.redirectDroppedPath(asked: asked, landed: nil))
+        XCTAssertNil(SiteIndexer.redirectDroppedPath(asked: URL(string: "https://a.test/")!, landed: URL(string: "https://b.test/")))
+        XCTAssertNil(SiteIndexer.redirectDroppedPath(asked: asked, landed: URL(string: "https://neuf.test/?q=dune")))
+    }
+
     func testLoginSitesAreRefused() async throws {
         let y = Self.yaml.replacingOccurrences(of: "type: public", with: "type: private\nlogin:\n  path: login")
         let s = SiteIndexer(definition: try SiteDefinition(yaml: y), address: "", protocolClasses: [StubSite.self])
@@ -202,6 +225,13 @@ final class StubSite: URLProtocol {
         let url = request.url!
         let path = url.path(percentEncoded: true)
         Self.paths.append(path)
+        // ancien domaine : renvoie vers l'accueil du nouveau, en perdant le chemin de la recherche
+        if url.host == "ancien.test" {
+            let to = URL(string: "https://site.test/")!
+            let r = HTTPURLResponse(url: url, statusCode: 301, httpVersion: nil, headerFields: ["Location": to.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: to), redirectResponse: r)
+            return
+        }
         let body: String
         if url.host == "protege.test" {
             body = "<html><head><title>Just a moment...</title></head><body>cf-chl-widget</body></html>"

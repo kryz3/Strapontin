@@ -66,6 +66,9 @@ Les fiches (affiches, résumés, distribution, épisodes) viennent de [TMDb](htt
 - **Regarder sur la télé** (cast DLNA, testé sur des Samsung) : télés trouvées toutes seules, fichiers envoyés tels
   quels ou recoupés par le Mac quand la télé ne sait pas les lire (DTS → AC3, H.264), chaînes relayées ; télécommande
   avec lecture/pause/avance/volume, épisode suivant, sous-titres (intégrés, fichier ou en ligne), piste son et épisodes.
+- **App web** (facultative, éteinte par défaut) : tout navigateur du réseau local (téléphone, tablette, ordinateur),
+  appairé par QR code ou code à 6 chiffres, parcourt la bibliothèque, lit sur l'appareil (HLS recoupé par le Mac au
+  fil de la lecture, sous-titres WebVTT) et sert de télécommande au Mac et à la télé. Rien n'est joignable depuis Internet.
 - **En direct** : chaînes rangées par pays et par thème, noms nettoyés (« FR| CANAL+ SPORT ᴴᴰ » → Canal+ Sport),
   variantes HD / Full HD / 4K regroupées avec choix de la qualité, recherche tolérante, favoris, zapping ↑ ↓,
   programme en cours et guide en grille ; lecteur qui se répare tout seul quand le flux fige ou coupe.
@@ -190,5 +193,7 @@ contient doit l'être sous une licence compatible.
 - [libplacebo](https://code.videolan.org/videolan/libplacebo) et [MoltenVK](https://github.com/KhronosGroup/MoltenVK) : rendu.
 - [Transmission](https://transmissionbt.com) : moteur de téléchargement intégré.
 - [Sparkle](https://sparkle-project.org) : mises à jour (licence MIT).
+- [hls.js](https://github.com/video-dev/hls.js) (Apache-2.0) : lecture dans l'app web hors Safari.
+- [Fraunces](https://github.com/undercasetype/Fraunces) (SIL Open Font License) : titres en italique.
 - [TMDb](https://www.themoviedb.org) : fiches, affiches et images.
   *This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.*

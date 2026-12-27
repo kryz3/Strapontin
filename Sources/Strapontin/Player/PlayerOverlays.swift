@@ -67,8 +67,8 @@ struct NextEpisodeCard: View {
             HStack(spacing: 14) {
                 picture
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(heading).font(.system(size: 10, weight: .heavy)).kerning(0.8).foregroundStyle(.white.opacity(0.65))
-                    Text(card.title).font(.system(size: 15, weight: .bold)).foregroundStyle(.white).lineLimit(2)
+                    Text(heading).font(.system(size: 10, weight: .heavy)).kerning(1.2).foregroundStyle(Theme.gold)
+                    Text(card.title).font(Theme.display(20)).foregroundStyle(.white).lineLimit(2)
                     Text(subtitle).font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.65))
                 }
                 Spacer(minLength: 0)
@@ -97,9 +97,7 @@ struct NextEpisodeCard: View {
         }
         .padding(14)
         .frame(width: card.sceneAfter == nil ? 410 : 520)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(.white.opacity(0.14)))
+        .logeGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), dark: 0.4)
         .shadow(color: .black.opacity(0.5), radius: 18, y: 8)
     }
 
@@ -130,14 +128,15 @@ private struct CardButton: ViewModifier {
     func body(content: Content) -> some View {
         content
             .font(.system(size: 12, weight: .semibold)).lineLimit(1)
-            .foregroundStyle(primary ? Color.black : Color.white)
+            .foregroundStyle(Color.white)
             .padding(.horizontal, 14).padding(.vertical, 8)
             .background {
                 if primary {
+                    // velours rouge ; le compte à rebours le remplit d'un rouge plus vif
                     GeometryReader { g in
                         ZStack(alignment: .leading) {
-                            Rectangle().fill(.white.opacity(fill == nil ? 1 : 0.62))
-                            if let fill { Rectangle().fill(.white).frame(width: g.size.width * fill) }
+                            Rectangle().fill(Theme.accent.opacity(fill == nil ? 1 : 0.55))
+                            if let fill { Rectangle().fill(Theme.accent).frame(width: g.size.width * fill) }
                         }
                     }
                 } else {
@@ -145,6 +144,7 @@ private struct CardButton: ViewModifier {
                 }
             }
             .clipShape(Capsule())
+            .overlay { if primary { Capsule().strokeBorder(Theme.gold, lineWidth: 1) } }
             .contentShape(Capsule())
     }
 }

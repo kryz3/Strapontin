@@ -280,6 +280,9 @@ public protocol MediaPipeline: Sendable {
     /// version vide de l'extension — vu sur la QLED, la télécommande ne voyait aucune piste).
     func tracks(_ source: CastMedia.Source) async throws -> [MediaTrack]
     func subtitleSRT(_ source: CastMedia.Source, index: Int) async throws -> Data
+    /// Sous-titres en image (PGS, VobSub) changés en texte sur le Mac ; `progress` de 0 à 1.
+    func imageSubtitleSRT(_ source: CastMedia.Source, index: Int, language: String?,
+                          progress: @escaping @Sendable (Double) -> Void) async throws -> Data
 }
 
 /// Une piste du fichier (son ou sous-titres), à choisir depuis la télécommande.
@@ -313,4 +316,8 @@ public struct MediaTrack: Identifiable, Equatable, Sendable {
 public extension MediaPipeline {
     func tracks(_ source: CastMedia.Source) async throws -> [MediaTrack] { [] }
     func subtitleSRT(_ source: CastMedia.Source, index: Int) async throws -> Data { throw CastError.notSupported("extraire ces sous-titres") }
+    func imageSubtitleSRT(_ source: CastMedia.Source, index: Int, language: String?,
+                          progress: @escaping @Sendable (Double) -> Void) async throws -> Data {
+        throw CastError.notSupported("lire ces sous-titres en image")
+    }
 }

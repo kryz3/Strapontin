@@ -295,6 +295,17 @@ public actor SiteIndexer: IndexerSource {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Un ancien domaine renvoie souvent vers l'accueil du nouveau en perdant le chemin : la page reçue (les derniers
+    /// ajouts) se lit très bien, mais n'a rien à voir avec la recherche. Dans ce cas, l'adresse est à considérer comme
+    /// morte, pour passer à la suivante. La raison à dire, ou nil si la page reçue est bien celle demandée.
+    static func redirectDroppedPath(asked: URL, landed: URL?) -> String? {
+        guard let landed, landed != asked else { return nil }
+        let askedPath = asked.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let landedPath = landed.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !askedPath.isEmpty, landedPath.isEmpty, (landed.query ?? "").isEmpty else { return nil }
+        return "il renvoie vers l'accueil de \(landed.host ?? "un autre site"), sans la recherche (adresse périmée)"
+    }
+
     /// Une requête, avec ce qu'il faut pour passer une vérification anti-robot :
     /// 1. telle quelle (identité de navigateur) ; 2. avec une identité neutre (bien des API bloquent un « faux Safari ») ;
     /// 3. par un vrai navigateur (FlareSolverr, puis celui de l'app). Ce qui a marché pour un hôte sert ensuite d'emblée.
@@ -305,6 +316,9 @@ public actor SiteIndexer: IndexerSource {
         var req = req
         if SiteAccess.usesPlain(host) { req.setValue(SiteAccess.plainAgent, forHTTPHeaderField: "User-Agent") }
         let (data, http) = try await send(req)
+        if let lost = Self.redirectDroppedPath(asked: url, landed: http?.url) {
+            throw SiteIndexerError.unreachable(host, reason: lost)
+        }
         guard SiteAccess.isChallenge(String(decoding: data.prefix(4000), as: UTF8.self), headers: http) else {
             return (data, http?.statusCode ?? 0)
         }

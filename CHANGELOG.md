@@ -5,6 +5,23 @@ La section d'une version sert de notes à sa release GitHub.
 
 ## [Non publié]
 
+## [0.1.9] - 2026-12-27
+
+- **Nouveau style « Loge »** : velours, laiton et verre. Barre d'onglets en pilule, titres en italique (Fraunces),
+  cadre « À l'affiche » en verre clair (Liquid Glass sur macOS 26), lecteur aux commandes plus lisibles.
+- **Lumière d'ambiance** façon Apple TV sur l'Accueil, les Films et les Séries : l'image en vedette, floutée, colore
+  toute la page et change avec le carrousel. Le grand visuel se fond dedans au lieu de s'arrêter net.
+- **Pour toi** : un petit geste suffit pour passer à la carte suivante (trackpad compris).
+- **App web** (Réglages › App web, éteinte par défaut) : n'importe quel navigateur du réseau local (téléphone,
+  tablette, ordinateur) appairé par QR code ou code à 6 chiffres parcourt la bibliothèque, lit les vidéos sur
+  l'appareil (recoupées en HLS par le Mac au rythme de la lecture, sous-titres WebVTT) et sert de télécommande pour
+  le Mac et pour la télé. Rien n'est accessible depuis Internet ; un appareil non appairé ne voit rien.
+- **Cast** : sous-titres en image (PGS, VobSub) lus en texte sur le Mac puis envoyés à la télé ; sous-titres en ligne
+  proposés d'office quand la vidéo n'a que des sous-titres en image ; aucun ordre réessayé après un arrêt voulu ou
+  un nouvel envoi (corrige une vidéo relancée puis coupée sur certaines Samsung).
+- **Sources** : une adresse de site qui renvoie vers l'accueil d'un autre domaine en perdant la recherche est
+  considérée comme morte, on passe aux adresses suivantes (World-torrent ne renvoyait plus que ses derniers ajouts).
+
 ## [0.1.8] - 2026-12-24
 
 - **Regarder sur la télé** (cast DLNA, testé sur des Samsung) : bouton télé dans le lecteur, sur les fiches, les

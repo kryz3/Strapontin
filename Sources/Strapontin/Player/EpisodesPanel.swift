@@ -61,7 +61,7 @@ struct EpisodesPanel: View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(series.media?.title ?? "Épisodes").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-                Text("Épisodes").font(.system(size: 24, weight: .bold))
+                Text("Épisodes").font(Theme.display(30))
             }
             Spacer()
             if seasons.count > 1 {
@@ -106,7 +106,7 @@ struct EpisodesPanel: View {
                         Capsule().fill(.white.opacity(0.25)).frame(height: 3)
                             .overlay(alignment: .leading) {
                                 GeometryReader { g in
-                                    Capsule().fill(Theme.accent).frame(width: g.size.width * point.fraction)
+                                    Capsule().fill(Theme.gold).frame(width: g.size.width * point.fraction)
                                 }
                             }
                             .padding(6)

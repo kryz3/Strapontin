@@ -109,7 +109,7 @@ struct DetailView: View {
 
     private func versions(_ item: LibraryItem) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(item.files.count > 1 ? "Versions" : "Fichier").font(.system(size: 21, weight: .bold))
+            Text(item.files.count > 1 ? "Versions" : "Fichier").font(Theme.display(27))
             ForEach(item.files) { f in
                 Button { play(item, from: f, resume: f.inProgress) } label: {
                     HStack(spacing: 14) {
@@ -137,7 +137,7 @@ struct DetailView: View {
 
     private func about(_ item: LibraryItem) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("À propos").font(.system(size: 21, weight: .bold))
+            Text("À propos").font(Theme.display(27))
             HStack(alignment: .top, spacing: 40) {
                 if let o = item.media?.overview, !o.isEmpty {
                     Text(o).font(.system(size: 13)).lineSpacing(3).foregroundStyle(.white.opacity(0.8))
@@ -250,7 +250,7 @@ struct CastRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Distribution").font(.system(size: 21, weight: .bold)).padding(.horizontal, Theme.margin)
+            Text("Distribution").font(Theme.display(27)).padding(.horizontal, Theme.margin)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 20) {
                     ForEach(cast) { c in

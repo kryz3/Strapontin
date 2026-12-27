@@ -15,6 +15,90 @@ enum Theme {
                                          startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.45))
     static let margin: CGFloat = 48
     static let corner: CGFloat = 12
+    /// Laiton : filets du verre, progression, repères (« Loge »). Sur fond sombre : contraste 8:1.
+    static let gold = Color(red: 0.788, green: 0.635, blue: 0.290)        // #C9A24A
+    /// Ivoire : teinte du verre dépoli et texte doux.
+    static let ivory = Color(red: 0.937, green: 0.902, blue: 0.847)       // #EFE6D8
+    /// Bordeaux : fond chaud du verre (au lieu d'un gris délavé).
+    static let bordeaux = Color(red: 0.165, green: 0.078, blue: 0.094)    // #2A1418
+    /// Filet laiton des panneaux de verre.
+    static let glassStroke = gold.opacity(0.38)
+    /// Titres : Fraunces italique (embarquée, Resources/Fonts), sinon l'italique à empattements du système.
+    static func display(_ size: CGFloat) -> Font { DisplayFont.font(size) }
+}
+
+/// Fraunces italique, police variable : graisse 400 et taille optique réglée sur la taille affichée.
+/// Lue directement depuis le fichier de l'app, sans l'installer dans le système.
+enum DisplayFont {
+    private static let base: CTFontDescriptor? = {
+        guard let url = Bundle.main.url(forResource: "Fraunces-Italic", withExtension: "ttf", subdirectory: "Fonts")
+                ?? Bundle.main.url(forResource: "Fraunces-Italic", withExtension: "ttf"),
+              let list = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] else { return nil }
+        return list.first
+    }()
+    private static var cache: [CGFloat: Font] = [:]
+
+    private static func tag(_ s: String) -> NSNumber {
+        NSNumber(value: s.unicodeScalars.reduce(UInt32(0)) { $0 << 8 | $1.value })
+    }
+
+    static func font(_ size: CGFloat) -> Font {
+        if let f = cache[size] { return f }
+        let f: Font
+        if let base {
+            let axes: [NSNumber: NSNumber] = [tag("wght"): 400, tag("opsz"): NSNumber(value: Double(min(max(size, 9), 144)))]
+            let d = CTFontDescriptorCreateCopyWithAttributes(base, [kCTFontVariationAttribute: axes] as CFDictionary)
+            f = Font(CTFontCreateWithFontDescriptor(d, size, nil))
+        } else {
+            f = .system(size: size, weight: .regular, design: .serif).italic()
+        }
+        cache[size] = f
+        return f
+    }
+}
+
+extension View {
+    /// Verre « Loge » : matériau très fin teinté ivoire, filet de laiton, ombre portée douce.
+    func logeGlass<S: InsettableShape>(_ shape: S, dark: Double = 0, warm: Double = 0.45) -> some View {
+        self.background {
+            ZStack {
+                shape.fill(.ultraThinMaterial)
+                shape.fill(Theme.bordeaux.opacity(warm))
+                shape.fill(Theme.ivory.opacity(0.05))
+                shape.fill(Color.black.opacity(dark))
+            }
+        }
+        .overlay(shape.strokeBorder(Theme.glassStroke, lineWidth: 1))
+    }
+
+    /// Verre clair, façon Liquid Glass : l'image derrière reste visible (réfraction et reflets du système sur macOS 26,
+    /// sinon un flou léger), avec juste assez d'ombre pour lire le texte.
+    @ViewBuilder
+    func logeClearGlass<S: InsettableShape>(_ shape: S, shade: Double = 0.18) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            self.background(shape.fill(Color.black.opacity(shade)))
+                .glassEffect(.clear.tint(Theme.bordeaux.opacity(0.10)), in: shape)
+                .overlay(shape.strokeBorder(Theme.glassStroke.opacity(0.7), lineWidth: 1))
+        } else {
+            logeClearGlassFallback(shape, shade: shade)
+        }
+        #else
+        logeClearGlassFallback(shape, shade: shade)
+        #endif
+    }
+
+    private func logeClearGlassFallback<S: InsettableShape>(_ shape: S, shade: Double) -> some View {
+        self.background {
+            ZStack {
+                shape.fill(.ultraThinMaterial).opacity(0.55)
+                shape.fill(Color.black.opacity(shade))
+                // reflet en haut du verre
+                shape.fill(LinearGradient(colors: [Theme.ivory.opacity(0.10), .clear], startPoint: .top, endPoint: .center))
+            }
+        }
+        .overlay(shape.strokeBorder(Theme.glassStroke, lineWidth: 1))
+    }
 }
 
 /// Cache mémoire des images locales (affiches, fonds).
@@ -161,7 +245,7 @@ struct LogoOrTitle: View {
     }
 
     private var text: some View {
-        Text(title).font(.system(size: fontSize, weight: .heavy)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+        Text(title).font(Theme.display(fontSize * 1.15)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -346,7 +430,7 @@ struct ProgressStrip: View {
                     Spacer()
                     ZStack(alignment: .leading) {
                         Capsule().fill(.black.opacity(0.5))
-                        Capsule().fill(.white).frame(width: g.size.width * min(1, f.position / f.duration))
+                        Capsule().fill(Theme.gold).frame(width: g.size.width * min(1, f.position / f.duration))
                     }
                     .frame(height: 4)
                 }
@@ -368,7 +452,7 @@ struct Shelf<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.system(size: 21, weight: .bold)).padding(.horizontal, Theme.margin)
+            Text(title).font(Theme.display(27)).padding(.horizontal, Theme.margin)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 22) { content() }
                     .padding(.horizontal, Theme.margin)
@@ -527,7 +611,7 @@ struct SectionMessage: View {
     var icon: String? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.system(size: 21, weight: .bold))
+            Text(title).font(Theme.display(27))
             Label {
                 Text(message)
             } icon: {
