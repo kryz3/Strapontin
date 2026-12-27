@@ -354,7 +354,7 @@ struct ForYouView: View {
                     }
                     .scrollTargetLayout()
                 }
-                .scrollTargetBehavior(.paging)
+                .scrollTargetBehavior(GentlePaging())
                 .scrollPosition(id: $current)
                 .scrollIndicators(.hidden)
                 .ignoresSafeArea(edges: .top)
@@ -516,5 +516,22 @@ private struct ForYouSkeleton: View {
         }
         .ignoresSafeArea(edges: .top)
         .allowsHitTesting(false)
+    }
+}
+
+/// Une carte à la fois, mais sans forcer : un petit geste du pavé tactile (8 % de la hauteur, ou un mouvement vif)
+/// suffit pour passer à la suivante. Le `.paging` du système demande d'aller presque à mi-hauteur, trop exigeant sur
+/// un grand écran.
+struct GentlePaging: ScrollTargetBehavior {
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        let h = context.containerSize.height
+        guard h > 0 else { return }
+        let page = (context.originalTarget.rect.minY / h).rounded()
+        let moved = target.rect.minY - page * h
+        var next = page
+        if moved > h * 0.08 || context.velocity.dy > 200 { next = page + 1 }
+        else if moved < -h * 0.08 || context.velocity.dy < -200 { next = page - 1 }
+        let last = max(0, ((context.contentSize.height - h) / h).rounded())
+        target.rect.origin.y = min(max(next, 0), last) * h
     }
 }
