@@ -57,6 +57,9 @@ final class FakeSamsungTV: @unchecked Sendable {
 
     // état
     private(set) var actions: [String] = []
+    /// Les ordres reçus, horodatés depuis la création de la fausse télé (pour recouper avec le journal d'une séance).
+    private(set) var actionLog: [String] = []
+    private let born = Date()
     private(set) var currentURI: String?
     private(set) var currentMeta: String?
     private(set) var fetches: [(method: String, headers: [String: String], status: Int, bytes: Int)] = []
@@ -155,7 +158,7 @@ final class FakeSamsungTV: @unchecked Sendable {
     private func handleNow(_ c: NWConnection, head: String, body: String, hostileRoll: Double = 1) {
         let action = head.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("soapaction:") }?
             .split(separator: "#").last.map { $0.replacingOccurrences(of: "\"", with: "") } ?? ""
-        lock.lock(); actions.append(action); lock.unlock()
+        lock.lock(); actions.append(action); actionLog.append(String(format: "%.2f:", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) + action); lock.unlock()
         if hostile, ["Play", "Seek", "SetAVTransportURI", "Pause"].contains(action), hostileRoll > 0.85 {
             reply(c, 500, "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><s:Fault><detail><UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\"><errorCode>701</errorCode><errorDescription>Transition not available</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>")
             return

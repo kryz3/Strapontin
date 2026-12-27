@@ -19,6 +19,10 @@ final class CastChaosTests: XCTestCase {
         await SSDPDiscoverer(target: ("127.0.0.1", tv.ssdpPort)).scan(timeout: 1.2) { found.set($0) }
         guard let device = found.value else { return (Outcome(name: "#\(index)", finalPhase: "télé introuvable", falseRefusal: false, failures: [], stuck: true), []) }
         let s = CastSession(pipeline: StubPipeline(endless: true))
+        // journal de la séance (horodaté), montré seulement si la télé a vu une vidéo retirée : pour trouver la cause
+        let journal = Box<[String]>()
+        let t0 = Date()
+        s.onNote = { line in journal.set((journal.value ?? []) + [String(format: "%7.2f ", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) + line]) }
         var phases: [CastSession.Phase] = []
         let sub = s.$phase.sink { phases.append($0) }
         defer { sub.cancel() }
@@ -61,6 +65,10 @@ final class CastChaosTests: XCTestCase {
         let detail = " | télé=\(tv.state) uriÀNous=\(tv.currentURI.map { u in s.plan.map { _ in u.contains("/cast/") } ?? false } ?? false) route=\(String(describing: s.plan?.route)) lue=\(s.fetched) débit=\(Int(s.throughput ?? -1)) lecteurs=\(tv.readers)"
         let out = Outcome(name: "#\(index)", finalPhase: "\(s.phase)" + detail, falseRefusal: falseRefusal, failures: failures, stuck: s.phase != .playing)
         await s.stop()
+        if !tv.violations.isEmpty {
+            print("CHAOS journal #\(index) :\n" + (journal.value ?? []).suffix(40).joined(separator: "\n"))
+            print("CHAOS ordres #\(index) :", tv.actionLog.suffix(30).joined(separator: " "))
+        }
         return (out, tv.violations)
     }
 

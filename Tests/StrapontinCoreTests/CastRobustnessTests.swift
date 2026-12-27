@@ -505,4 +505,42 @@ final class CastSubtitleImageTests: XCTestCase {
         XCTAssertEqual(tv.violations, [], "aucune vidéo retirée pendant que la télé la lit")
         await s.stop()
     }
+
+    /// CastChaosTests en intégration (26/12, après b7a8f26) : « 404 pendant PLAYING sur Épisode-1.mkv ; derniers ordres :
+    /// Stop,GetTransportInfo,GetPositionInfo,GetVolume,GetMute,Play ». La télé répond « pas maintenant » (701) au Play
+    /// d'un envoi ; pendant que l'envoi réessaie, on arrête (ou « Réessayer », épisode suivant) : Stop, la vidéo est
+    /// retirée… puis le Play réessayé de l'envoi d'avant part quand même, et la télé relance la vidéo retirée.
+    func testNoPlayAfterAWantedStopWhileTheTVSaidNotNow() async throws {
+        tv.busyAfterLoad = 3   // Play refusé « pas maintenant » pendant 3 s après l'adresse
+        let s = CastSession(pipeline: nil)
+        let m = try movie("arret.mkv")
+        let d = try await device()
+        let first = Task { await s.start(m, on: d) }
+        try await Task.sleep(nanoseconds: 1_300_000_000)   // l'envoi réessaie son Play
+        await s.stop()
+        await first.value
+        try await Task.sleep(nanoseconds: 4_000_000_000)
+        print("ESSAI ordres", tv.actions.filter { !$0.hasPrefix("Get") })
+        XCTAssertFalse(tv.actions.drop(while: { $0 != "Stop" }).contains("Play"), "aucun Play après le Stop voulu : \(tv.actions.suffix(10))")
+        XCTAssertEqual(tv.violations, [], "aucune vidéo retirée pendant que la télé la lit")
+    }
+
+    func testNoPlayOfTheOldVideoAfterRetryWhileTheTVSaidNotNow() async throws {
+        tv.busyAfterLoad = 3
+        let s = CastSession(pipeline: nil)
+        let m = try movie("reessai.mkv")
+        let d = try await device()
+        // l'envoi tourne à part (comme une relance de la boucle de suivi) : son Play est refusé « pas maintenant » et
+        // réessayé chaque seconde
+        let first = Task { await s.start(m, on: d) }
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        tv.busyAfterLoad = 0
+        tv.setURIDelay = 2.5   // la télé garde l'ancienne vidéo un moment après « Réessayer »
+        await s.retry()
+        await first.value
+        try await wait(s, "lecture après « Réessayer »", timeout: 15) { $0.phase == .playing }
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        XCTAssertEqual(tv.violations, [], "aucune vidéo retirée pendant que la télé la lit")
+        await s.stop()
+    }
 }
