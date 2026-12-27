@@ -71,6 +71,9 @@ Metadata (posters, synopses, cast, episodes) comes from [TMDb](https://www.themo
 - **Watch on the TV** (DLNA cast, tested on Samsung TVs): TVs found by themselves, files sent as they are or
   converted by the Mac when the TV can't read them (DTS → AC3, H.264), live channels relayed; a remote with
   play/pause/seek/volume, next episode, subtitles (embedded, file or online), audio track and episode list.
+- **Web app** (optional, off by default): any browser on the local network (phone, tablet, computer), paired by
+  QR code or a 6-digit code, browses the library, plays on the device (HLS cut by the Mac as it plays, WebVTT
+  subtitles) and remotes the Mac and the TV. Nothing is reachable from the Internet.
 - The provider's films and series: "Watch by streaming" on the title's TMDb page, with a choice of version
   (French dub, French subtitles, 4K…).
 
@@ -194,5 +197,7 @@ app that contains them must use a compatible licence.
 - [libplacebo](https://code.videolan.org/videolan/libplacebo) and [MoltenVK](https://github.com/KhronosGroup/MoltenVK): rendering.
 - [Transmission](https://transmissionbt.com): built-in download engine.
 - [Sparkle](https://sparkle-project.org): updates (MIT licence).
+- [hls.js](https://github.com/video-dev/hls.js) (Apache-2.0): playback in the web app outside Safari.
+- [Fraunces](https://github.com/undercasetype/Fraunces) (SIL Open Font License): italic titles.
 - [TMDb](https://www.themoviedb.org): metadata, posters and images.
   *This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.*
