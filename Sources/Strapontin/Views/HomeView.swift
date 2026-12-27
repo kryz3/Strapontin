@@ -92,18 +92,21 @@ struct HeroCarousel: View {
             let item = items[min(index, items.count - 1)]
             GeometryReader { geo in
                 ZStack(alignment: .bottomLeading) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { i, it in
-                        if let m = it.media {
-                            LocalImage(url: store.backdropURL(m))
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .clipped()
-                                .opacity(i == index ? 1 : 0)
-                                .scaleEffect(i == index ? 1.0 : 1.04)
+                    ZStack {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { i, it in
+                            if let m = it.media {
+                                LocalImage(url: store.backdropURL(m))
+                                    .frame(width: geo.size.width, height: geo.size.height)
+                                    .clipped()
+                                    .opacity(i == index ? 1 : 0)
+                                    .scaleEffect(i == index ? 1.0 : 1.04)
+                            }
                         }
                     }
-                    LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: .leading, endPoint: .init(x: 0.6, y: 0.5))
-                    LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: Theme.background.opacity(0.85), location: 0.85),
-                                           .init(color: Theme.background, location: 1)], startPoint: .top, endPoint: .bottom)
+                    // l'image se fond dans la lumière d'ambiance (même image floutée) au lieu de finir sur un aplat noir
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.5), .init(color: .clear, location: 1)],
+                                         startPoint: .top, endPoint: .bottom))
+                    LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .leading, endPoint: .init(x: 0.6, y: 0.5))
 
                     VStack(alignment: .leading, spacing: 14) {
                         Text("À L'AFFICHE").font(.system(size: 11, weight: .semibold)).kerning(1.5).foregroundStyle(Theme.gold)
@@ -156,9 +159,18 @@ struct HeroCarousel: View {
                 }
             }
             .frame(height: 560)
+            .onAppear { shine() }
+            .onChange(of: index) { shine() }
+            .onDisappear { Ambience.shared.url = nil }
             .onHover { hover = $0 }
             .onReceive(timer) { _ in if !hover { step(1) } }
         }
+    }
+
+    /// La lumière d'ambiance de la page prend les couleurs de l'image en vedette.
+    private func shine() {
+        guard !items.isEmpty, let m = items[min(index, items.count - 1)].media else { Ambience.shared.url = nil; return }
+        Ambience.shared.url = store.backdropURL(m)
     }
 
     private func step(_ d: Int) {

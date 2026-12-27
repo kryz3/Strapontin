@@ -54,7 +54,7 @@ struct ContentView: View {
         NavigationStack(path: $path) {
             page(tab)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.backdrop)
+                .background(AmbientBackdrop())
                 .overlay(alignment: .top) { TopScrim() }
                 .overlay(alignment: .top) { PlaybackNoticeBanner().animation(.easeOut(duration: 0.2), value: PlaybackNotice.shared.notice) }
                 .withoutScrollEdgeBand()
