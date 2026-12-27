@@ -101,7 +101,9 @@ public final class CastSession: ObservableObject {
     }
     /// Journal du cast (ordres, états lus sur la télé, requêtes reçues), pour comprendre un échec chez soi.
     nonisolated(unsafe) public static var log: (@Sendable (String) -> Void)?
-    func note(_ s: String) { Self.log?(s) }
+    func note(_ s: String) { Self.log?(s); onNote?(s) }
+    /// Journal de cette séance seule (essais : plusieurs séances à la fois).
+    public var onNote: ((String) -> Void)?
     private var lastTraffic: (bytes: Int64, at: Date)?
     private var noticeTask: Task<Void, Never>?
     /// L'adresse du Mac quand on a publié la vidéo (si elle change, les adresses données à la télé sont mortes).
@@ -160,7 +162,10 @@ public final class CastSession: ObservableObject {
         else if let r = renderer, published != nil || !retiring.isEmpty, isActive || phase == .reconnecting || {
                     if case .failed = phase { return true }; return false }() {
             poll?.cancel()
+            // la vidéo en cours reste servie jusqu'à ce que la télé la lâche (elle peut encore la redemander)
+            if let p = published, self.media?.isLive != true { retiring.append((p, Date())) }
             published = nil
+            note("même télé : arrêt avant d'envoyer la suite (génération \(gen))")
             _ = try? await Self.whenReady(tries: 3) { try await r.stop() }
             for _ in 0..<10 {
                 if let st = try? await r.status(), st.state == .stopped || st.state == .noMedia { break }
@@ -290,11 +295,12 @@ public final class CastSession: ObservableObject {
         note("envoi à \(device.name) (\(device.host)) : \(plan.reason), \(plan.mime)\(start > 1 ? ", à \(Int(start)) s" : "")")
         do {
             let cap = captionsURL, art = media.artwork, dur = media.format?.duration, title = media.title
-            try await Self.whenReady {
+            let current: @MainActor () -> Bool = { [weak self] in self?.generation == gen }
+            try await Self.whenReady(still: current) {
                 try await renderer.load(url, mime: plan.mime, title: title, duration: dur, captions: cap, artwork: art, byteSeek: plan.byteSeek)
             }
             guard gen == generation else { return }
-            try await Self.whenReady { try await renderer.play() }
+            try await Self.whenReady(still: current) { try await renderer.play() }
         } catch let f as UPnPFault where f.code == 714 && plan.route == .serveFile && pipeline != nil {
             // la télé refuse ce type de fichier : on le lui recoupe en MPEG-TS, ce qu'elles lisent toutes
             let audio: CastPlan.AudioAction = media.format?.audioCodec == nil ? .none : .copy
@@ -321,9 +327,13 @@ public final class CastSession: ObservableObject {
 
     /// Un ordre que la télé refuse « pas maintenant » (UPnP 701 : elle change de vidéo, elle charge) est réessayé
     /// pendant quelques secondes au lieu d'être pris pour un refus.
-    static func whenReady(tries: Int = 10, _ op: () async throws -> Void) async throws {
+    /// `still` : la séance qui a donné l'ordre est-elle toujours la séance en cours ? Vérifié avant chaque essai : après
+    /// un arrêt voulu, « Réessayer » ou un autre envoi, un ordre réessayé ne doit plus partir (26/12 : un Play refusé
+    /// « pas maintenant », réessayé après le Stop, relançait une vidéo déjà retirée → 404 ; CastChaosTests).
+    static func whenReady(tries: Int = 10, still: @MainActor () -> Bool = { true }, _ op: () async throws -> Void) async throws {
         var n = 0
         while true {
+            guard await still() else { throw CancellationError() }
             do { try await op(); return } catch let f as UPnPFault where f.kind == .notNow && n < tries {
                 n += 1
                 CastSession.log?("la télé répond « pas maintenant » (\(f.code)) : nouvel essai dans 1 s")
@@ -567,6 +577,7 @@ public final class CastSession: ObservableObject {
             if await command("Pause", { try await renderer.pause() }) { phase = .paused }
         case .paused:
             graceUntil = Date().addingTimeInterval(12)   // une Samsung peut repasser par « arrêtée » en reprenant
+            note("reprise demandée : ordre « lecture »")
             if await command("Lecture", { try await renderer.play() }) { phase = .buffering }
         case .failed, .ended:
             await retry()
@@ -592,7 +603,9 @@ public final class CastSession: ObservableObject {
                 guard !Task.isCancelled, let self else { return }
                 self.graceUntil = Date().addingTimeInterval(12)
                 self.note("avance à \(Int(target)) s")
-                do { try await Self.whenReady { try await renderer.seek(to: target) } } catch {
+                let gen = self.generation
+                do { try await Self.whenReady(still: { [weak self] in self?.generation == gen }) { try await renderer.seek(to: target) } } catch {
+                    guard gen == self.generation, !(error is CancellationError) else { return }
                     await self.seekRefused(at: target)
                 }
             }
@@ -756,6 +769,7 @@ public final class CastSession: ObservableObject {
 
     public func stop() async {
         generation += 1
+        note("arrêt demandé (génération \(generation))")
         if let renderer { _ = try? await renderer.stop() }
         await teardown(keepDevice: false)
         phase = .idle
