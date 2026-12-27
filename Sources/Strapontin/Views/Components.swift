@@ -70,6 +70,35 @@ extension View {
         }
         .overlay(shape.strokeBorder(Theme.glassStroke, lineWidth: 1))
     }
+
+    /// Verre clair, façon Liquid Glass : l'image derrière reste visible (réfraction et reflets du système sur macOS 26,
+    /// sinon un flou léger), avec juste assez d'ombre pour lire le texte.
+    @ViewBuilder
+    func logeClearGlass<S: InsettableShape>(_ shape: S, shade: Double = 0.18) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            self.background(shape.fill(Color.black.opacity(shade)))
+                .glassEffect(.clear.tint(Theme.bordeaux.opacity(0.10)), in: shape)
+                .overlay(shape.strokeBorder(Theme.glassStroke.opacity(0.7), lineWidth: 1))
+        } else {
+            logeClearGlassFallback(shape, shade: shade)
+        }
+        #else
+        logeClearGlassFallback(shape, shade: shade)
+        #endif
+    }
+
+    private func logeClearGlassFallback<S: InsettableShape>(_ shape: S, shade: Double) -> some View {
+        self.background {
+            ZStack {
+                shape.fill(.ultraThinMaterial).opacity(0.55)
+                shape.fill(Color.black.opacity(shade))
+                // reflet en haut du verre
+                shape.fill(LinearGradient(colors: [Theme.ivory.opacity(0.10), .clear], startPoint: .top, endPoint: .center))
+            }
+        }
+        .overlay(shape.strokeBorder(Theme.glassStroke, lineWidth: 1))
+    }
 }
 
 /// Cache mémoire des images locales (affiches, fonds).
