@@ -70,19 +70,51 @@ final class WebSolver: NSObject, ChallengeSolver, WKNavigationDelegate {
         cfg.websiteDataStore = .default()   // les cookies de passage (et les clics « humain ») restent d'une fois sur l'autre
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1100, height: 800), configuration: cfg)
         // hors de tous les écrans, mais pas masquée : une page masquée ou réduite ne passe pas la vérification
-        let left = NSScreen.screens.map(\.frame.minX).min() ?? 0
-        let win = NSWindow(contentRect: NSRect(x: left - 3000, y: 0, width: 1100, height: 800),
-                           styleMask: [.borderless], backing: .buffered, defer: false)
+        let win = OffscreenWindow(contentRect: NSRect(origin: Self.offscreenOrigin(), size: NSSize(width: 1100, height: 800)),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
         win.identifier = NSUserInterfaceItemIdentifier(Self.hiddenWindowId)
         win.isReleasedWhenClosed = false
         win.isExcludedFromWindowsMenu = true
-        win.collectionBehavior = [.transient, .ignoresCycle]
+        win.ignoresMouseEvents = true
+        // pas .transient : une fenêtre « transient » suit l'espace actif, y compris celui du lecteur en plein écran,
+        // où macOS la ramenait sur l'écran (la page du site apparaissait par-dessus la vidéo)
+        win.collectionBehavior = [.ignoresCycle, .fullScreenNone, .fullScreenDisallowsTiling]
+        watchScreens()
         win.contentView = web
         win.orderBack(nil)
         let s = Slot(web: web, window: win)
         slots[host] = s
         scheduleJanitor()
         return s
+    }
+
+    /// Un point à gauche de tous les écrans (recalculé : les écrans changent, un plein écran les recompose).
+    private static func offscreenOrigin() -> NSPoint {
+        NSPoint(x: (NSScreen.screens.map(\.frame.minX).min() ?? 0) - 3000, y: 0)
+    }
+
+    private var screenWatch: [NSObjectProtocol] = []
+
+    /// Si macOS ramène malgré tout une fenêtre invisible sur un écran (écran branché, plein écran, changement d'espace),
+    /// elle repart aussitôt hors champ.
+    private func watchScreens() {
+        guard screenWatch.isEmpty else { return }
+        let hide: @Sendable (Notification) -> Void = { _ in Task { @MainActor in WebSolver.shared.pushOffscreen() } }
+        screenWatch = [
+            NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: hide),
+            NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: nil, queue: .main) { n in
+                guard (n.object as? NSWindow)?.identifier?.rawValue == WebSolver.hiddenWindowId else { return }
+                Task { @MainActor in WebSolver.shared.pushOffscreen() }
+            },
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: hide),
+        ]
+    }
+
+    private func pushOffscreen() {
+        let screens = NSScreen.screens.map(\.frame)
+        for s in slots.values where screens.contains(where: { $0.intersects(s.window.frame) }) {
+            s.window.setFrameOrigin(Self.offscreenOrigin())
+        }
     }
 
     /// Ouvre `url` et attend que la vérification passe (20 s au plus).
@@ -231,6 +263,13 @@ final class WebSolver: NSObject, ChallengeSolver, WKNavigationDelegate {
 }
 
 extension WebSolver: ObservableObject {}
+
+/// Fenêtre que AppKit ne ramène jamais sur un écran (par défaut, il recadre les fenêtres qui en sortent).
+private final class OffscreenWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
 
 private struct HumanCheckHeader: View {
     let host: String
