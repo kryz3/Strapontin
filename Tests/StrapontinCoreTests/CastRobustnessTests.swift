@@ -188,9 +188,12 @@ final class CastRobustnessTests: XCTestCase {
         let s = CastSession(pipeline: nil)
         let d = try await device()
         let m1 = try movie("premier.mkv"), m2 = try movie("second.mkv")
-        async let one: Void = s.start(m1, on: d)
-        async let two: Void = s.start(m2, on: d)
-        _ = await (one, two)
+        // le second part juste après le premier (sans ce petit écart, l'ordre des deux départs n'est pas fixé : sur une
+        // machine chargée, le « premier » pouvait partir en dernier, échec de la release 0.1.9 au premier essai)
+        let one = Task { await s.start(m1, on: d) }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let two = Task { await s.start(m2, on: d) }
+        _ = await (one.value, two.value)
         try await wait(s, "lecture") { $0.phase == .playing }
         XCTAssertEqual(s.media?.title, "second.mkv")
         XCTAssertTrue(tv.currentURI?.contains("second") == true, tv.currentURI ?? "")
