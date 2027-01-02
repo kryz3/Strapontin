@@ -5,6 +5,12 @@ La section d'une version sert de notes à sa release GitHub.
 
 ## [Non publié]
 
+## [0.1.10] - 2027-01-02
+
+- **Plein écran du lecteur** : la fenêtre invisible qui sert à lire les sites protégés par Cloudflare ne s'affiche plus
+  au milieu de l'écran (page du site visible) quand on passe le lecteur en plein écran ; elle reste hors des écrans,
+  quels que soient les espaces, écrans et passages en plein écran.
+
 ## [0.1.9] - 2026-12-27
 
 - **Nouveau style « Loge »** : velours, laiton et verre. Barre d'onglets en pilule, titres en italique (Fraunces),
