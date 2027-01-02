@@ -70,15 +70,18 @@ final class WebSolver: NSObject, ChallengeSolver, WKNavigationDelegate {
         cfg.websiteDataStore = .default()   // les cookies de passage (et les clics « humain ») restent d'une fois sur l'autre
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1100, height: 800), configuration: cfg)
         // hors de tous les écrans, mais pas masquée : une page masquée ou réduite ne passe pas la vérification
-        let left = NSScreen.screens.map(\.frame.minX).min() ?? 0
-        let win = NSWindow(contentRect: NSRect(x: left - 3000, y: 0, width: 1100, height: 800),
-                           styleMask: [.borderless], backing: .buffered, defer: false)
+        let win = OffscreenWindow(contentRect: Self.offscreenFrame(), styleMask: [.borderless], backing: .buffered, defer: false)
         win.identifier = NSUserInterfaceItemIdentifier(Self.hiddenWindowId)
         win.isReleasedWhenClosed = false
         win.isExcludedFromWindowsMenu = true
-        win.collectionBehavior = [.transient, .ignoresCycle]
+        win.ignoresMouseEvents = true
+        // ni sur l'espace plein écran du lecteur, ni dans Mission Control (« transient » la faisait suivre d'un espace à
+        // l'autre : au passage en plein écran, macOS la ramenait au milieu de l'écran, page du site visible, 02/01)
+        win.collectionBehavior = [.ignoresCycle, .fullScreenNone, .stationary]
         win.contentView = web
         win.orderBack(nil)
+        win.setFrame(Self.offscreenFrame(), display: false)
+        watchScreens()
         let s = Slot(web: web, window: win)
         slots[host] = s
         scheduleJanitor()
@@ -218,8 +221,40 @@ final class WebSolver: NSObject, ChallengeSolver, WKNavigationDelegate {
         }
     }
 
+    /// Un rectangle à gauche de tous les écrans (recalculé : les écrans changent).
+    static func offscreenFrame() -> NSRect {
+        let left = NSScreen.screens.map(\.frame.minX).min() ?? 0
+        let bottom = NSScreen.screens.map(\.frame.minY).min() ?? 0
+        return NSRect(x: left - 4000, y: bottom, width: 1100, height: 800)
+    }
+
+    /// Une fenêtre invisible qui se retrouve sur un écran (plein écran, écran branché ou débranché, changement d'espace)
+    /// est renvoyée tout de suite hors des écrans.
+    func keepOffscreen() {
+        let screens = NSScreen.screens.map(\.frame)
+        for s in slots.values where screens.contains(where: { $0.intersects(s.window.frame) }) {
+            s.window.setFrame(Self.offscreenFrame(), display: false)
+        }
+    }
+
+    private var watching = false
+    private func watchScreens() {
+        guard !watching else { return }
+        watching = true
+        let nc = NotificationCenter.default
+        let again: @Sendable (Notification) -> Void = { _ in Task { @MainActor in WebSolver.shared.keepOffscreen() } }
+        for n in [NSApplication.didChangeScreenParametersNotification, NSWindow.didEnterFullScreenNotification,
+                  NSWindow.didExitFullScreenNotification, NSWindow.willEnterFullScreenNotification,
+                  NSWindow.didChangeScreenNotification, NSWindow.didMoveNotification, NSApplication.didBecomeActiveNotification] {
+            nc.addObserver(forName: n, object: nil, queue: .main, using: again)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
+                                                          object: nil, queue: .main, using: again)
+    }
+
     /// Une vue inutilisée depuis 5 minutes est fermée (les cookies restent : la prochaine fois passe plus vite).
     private func sweep() {
+        keepOffscreen()
         for (host, s) in slots where Date().timeIntervalSince(s.lastUse) > 300 && s.clearing == nil && shown?.host != host {
             s.web.stopLoading()
             s.window.contentView = nil
@@ -231,6 +266,13 @@ final class WebSolver: NSObject, ChallengeSolver, WKNavigationDelegate {
 }
 
 extension WebSolver: ObservableObject {}
+
+/// Fenêtre du passe-Cloudflare : macOS ne la ramène jamais sur un écran, et elle ne prend jamais la main.
+final class OffscreenWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
 
 private struct HumanCheckHeader: View {
     let host: String
